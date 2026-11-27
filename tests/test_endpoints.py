@@ -2,6 +2,7 @@
 import copy
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -14,6 +15,42 @@ ID = 'ab' * 16
 
 
 class EndpointsTests(unittest.TestCase):
+    def test_routing_refresh_keeps_other_guests_policy_rules(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        other = [{'priority': 10000, 'src': '192.168.20.23', 'table': '100010'},
+                 {'priority': 10001, 'src': 'all', 'fwmark': '100010', 'table': '100010'}]
+        own = [{'priority': 10000, 'src': '192.168.21.5', 'table': '100009'},
+               {'priority': 10001, 'src': 'all', 'fwmark': '100009', 'table': '100009'}]
+        rules = {4: copy.deepcopy(other + own), 6: []}
+        def ip_rule(command, **_):
+            version = int(command[1][1:])
+            if command[2:4] != ['rule', 'del'] and command[2:4] != ['rule', 'add']:
+                return None
+            fields = dict(zip(command[4::2], command[5::2]))
+            selectors = {'priority': int(fields['priority']), 'table': fields.get('table')}
+            if 'from' in fields:
+                selectors['src'] = fields['from']
+            if 'fwmark' in fields:
+                selectors['fwmark'] = fields['fwmark']
+            matches = [rule for rule in rules[version]
+                       if all(value is None or str(rule.get(key)) == str(value) for key, value in selectors.items())]
+            if command[3] == 'del':
+                # ip rule del removes the first rule that matches only the given selectors.
+                if not matches:
+                    raise subprocess.CalledProcessError(2, command)
+                rules[version].remove(matches[0])
+            else:
+                if matches:
+                    raise subprocess.CalledProcessError(2, command)
+                rules[version].append(dict(selectors, src=selectors.get('src', 'all')))
+        info = {'id': 'cd' * 16, 'net': 'net0', 'interface': 'bdcdcdcdcdcdcd', 'cidr': '192.168.21.5/24', 'gw': '192.168.21.1'}
+        with patch.object(endpoint_network, 'route_table', return_value=100009), \
+                patch.object(w, 'capture', side_effect=lambda command: json.dumps(rules[int(command[1][1:])])), \
+                patch.object(w, 'run', side_effect=ip_rule):
+            endpoint_network.routing(info)
+        self.assertEqual([rule for rule in rules[4] if rule['table'] == '100010'], other)
+        self.assertEqual(len([rule for rule in rules[4] if rule['table'] == '100009']), 2)
     def test_addressless_refresh_does_not_recreate_instances(self):
         from dctlib import projects as w
         from dctlib.endpoint_network import sync

@@ -124,7 +124,8 @@ def routing(info, remove=False):
         rules = json.loads(w.capture(['ip', '-' + str(version), '-j', 'rule', 'show']))
         for rule in rules:
             if str(rule.get('table')) == table:
-                w.run(['ip', '-' + str(version), 'rule', 'del', 'priority', str(rule['priority'])])
+                # Every DCT shares these priorities; without the table, ip deletes another guest's first matching rule.
+                w.run(['ip', '-' + str(version), 'rule', 'del', 'priority', str(rule['priority']), 'table', table])
         w.run(['ip', '-' + str(version), 'route', 'flush', 'table', table], check=False, capture_output=True)
         if remove or not info.get(key) or not info.get(gateway):
             continue
