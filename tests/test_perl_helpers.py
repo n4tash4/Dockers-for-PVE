@@ -35,6 +35,20 @@ our $executed=0; my $helper='/usr/local/lib/betterdocker/replica.py';
                 self.assertNotEqual(failed.returncode, 0)
                 self.assertIn('Invalid DCT helper argument', failed.stderr)
 
+    def test_replication_guest_class_implements_the_methods_pve_replicate_calls(self):
+        source = (ROOT / 'backend/PVE/BetterDocker/Replication.pm').read_text()
+        subs = ''.join(re.search(r'^sub ' + name + r' \{.*?$', source, re.M).group() + '\n'
+                       for name in ('__snapshot_check_running', '__snapshot_check_freeze_needed'))
+        program = 'use strict; use warnings; package Guest;\n' + subs + r'''
+package main;
+for my $case (['running', 1], ['partial', 1], ['stopped', 0], [undef, 0]) {
+ my $conf = { status => $case->[0] };
+ my $running = Guest->__snapshot_check_running(100, $conf);
+ my ($freeze_running, $freeze_needed) = Guest->__snapshot_check_freeze_needed(100, $conf, 0);
+ die "unexpected running state" unless $running == $case->[1] && $freeze_running == $case->[1] && $freeze_needed == 0;
+}
+'''
+        subprocess.run(['perl', '-e', program], check=True)
     def test_guest_lookup_uses_canonical_metadata_instead_of_inventory(self):
         source = (ROOT / 'backend/PVE/API2/BetterDocker.pm').read_text()
         functions = []
