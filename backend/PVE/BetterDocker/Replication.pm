@@ -62,6 +62,7 @@ sub get_replicatable_volumes {
 }
 
 sub guest_type { return 'docker'; }
+sub __snapshot_check_running { my ($class, $vmid, $conf) = @_; return (($conf->{status} // '') =~ /^(running|partial)$/ ? 1 : 0); }
 sub __snapshot_check_freeze_needed { my ($class, $vmid, $conf) = @_; return (($conf->{status} // '') =~ /^(running|partial)$/ ? 1 : 0, 0); }
 
 my ($core_installed, $api_installed);
