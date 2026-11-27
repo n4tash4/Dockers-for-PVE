@@ -79,10 +79,11 @@ class RuntimeTests(unittest.TestCase):
                     patch.object(runtime, 'load', side_effect=RuntimeError('fixture stops before daemon startup')):
                 with self.assertRaisesRegex(RuntimeError, 'fixture stops before daemon startup'):
                     runtime_install.initialize('rootless')
-            self.assertEqual(control.stat().st_mode & 0o777, 0o711)
+            self.assertEqual(control.stat().st_mode & 0o777, 0o755)
             self.assertEqual(control.stat().st_uid, 0)
-            probe = 'import sys\nfrom pathlib import Path\nprint(len(Path(sys.argv[1]).read_text()))\ntry:\n    Path(sys.argv[2]).read_text()\nexcept PermissionError:\n    print("private")\n'
-            result = subprocess.run([sys.executable, '-c', probe, str(control / 'runtime.json'), str(secret)],
+            # runtime.load() reads through anchored(), which opens every parent directory O_RDONLY.
+            probe = 'import os, sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[3])\nfrom dctlib.secure_io import anchored\nwith anchored(sys.argv[1]) as fd:\n    print(len(os.read(fd, 65536)))\ntry:\n    Path(sys.argv[2]).read_text()\nexcept PermissionError:\n    print("private")\n'
+            result = subprocess.run([sys.executable, '-c', probe, str(control / 'runtime.json'), str(secret), str(Path(__file__).resolve().parents[1] / 'scripts')],
                 user=account.pw_uid, group=account.pw_gid, extra_groups=[], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines()[1], 'private')
