@@ -118,6 +118,14 @@ class PeakSpace(unittest.TestCase):
             w.pve_storage(ID,'resize',volid='local:disk',size_mib=9)
         self.assertEqual(storage.call_args.args[1],1048576)
 
+    def test_resize_measures_the_replication_volume(self):
+        disk={'volid':'local:disk','size_mib':8,'additional':{}}
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)/'projects';(root/ID).mkdir(parents=True)
+            (root/ID/'replication.json').write_text(json.dumps({'volid':'local:replica','size_mib':256}))
+            with patch.object(w,'ROOT',root),patch.object(w,'locked'),patch.object(w,'storage_config',return_value=disk),patch.object(s,'storage',side_effect=lambda sid,required:target(required)) as storage,patch.object(s,'claim'),patch.object(w,'run',return_value=subprocess.CompletedProcess([],0,'{}','')):
+                w.pve_storage(ID,'resize',volid='local:replica',size_mib=9800)
+        self.assertEqual(storage.call_args.args[1],(9800-256)*1048576)
     def test_transfer_loan_borrows_live_destination_reservation(self):
         key='b'*32
         with c.reserve(),s.reserve([target(10,16)],key=key):

@@ -53,7 +53,10 @@ def pve_storage(identifier, action, **values):
         if action == 'resize':
             from .disks import records
             current = worker.storage_config(identifier)
-            disk = next((disk for disk in [current, *records(current).values()] if disk.get('volid') == values['volid']), None)
+            # replica.py grows the replication volume as the packed guest state grows; it is recorded apart from guest disks.
+            replication = worker.ROOT / worker.project_id(identifier) / 'replication.json'
+            replica = read_json(replication) if replication.exists() else {}
+            disk = next((disk for disk in [current, *records(current).values(), replica] if disk.get('volid') == values['volid']), None)
             if disk is None:
                 raise ValueError('Cannot measure the current disk before resizing')
             required = max(0, required - int(disk['size_mib']) * 1048576)
