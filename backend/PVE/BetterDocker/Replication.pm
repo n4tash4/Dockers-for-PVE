@@ -114,6 +114,13 @@ sub hook_api {
         return __PACKAGE__ if $_[0] eq 'docker';
         return $native->(@_);
     };
+    # The status endpoints verify their result against a vmtype enum of qemu and lxc.
+    for my $name (qw(status job_status)) {
+        my $returns = PVE::API2::Replication->map_method_by_name($name)->{returns};
+        my $properties = $returns->{type} eq 'array' ? $returns->{items}->{properties} : $returns->{properties};
+        my $enum = $properties->{vmtype}->{enum};
+        push @$enum, 'docker' if $enum && !grep { $_ eq 'docker' } @$enum;
+    }
 }
 
 1;

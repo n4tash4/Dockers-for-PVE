@@ -49,6 +49,27 @@ for my $case (['running', 1], ['partial', 1], ['stopped', 0], [undef, 0]) {
 }
 '''
         subprocess.run(['perl', '-e', program], check=True)
+    def test_replication_status_schema_accepts_docker_guests(self):
+        source = (ROOT / 'backend/PVE/BetterDocker/Replication.pm').read_text()
+        hook = re.search(r'^sub hook_api \{.*?^\}', source, re.M | re.S).group()
+        program = r'''
+use strict; use warnings;
+package PVE::API2::Replication;
+our $lookup_guest_class = sub { 'native' };
+my $vmtype = { enum => ['qemu', 'lxc'] };
+my $methods = {
+ status => { returns => { type => 'array', items => { properties => { vmtype => $vmtype } } } },
+ job_status => { returns => { type => 'object', properties => { vmtype => $vmtype } } },
+};
+sub map_method_by_name { $methods->{$_[1]} }
+package main;
+my $api_installed = 0;
+''' + hook + r'''
+hook_api(); hook_api();
+die "docker missing: @{$vmtype->{enum}}" unless join(',', @{$vmtype->{enum}}) eq 'qemu,lxc,docker';
+die 'docker not resolved' unless $PVE::API2::Replication::lookup_guest_class->('docker') eq 'main';
+'''
+        subprocess.run(['perl', '-e', program], check=True)
     def test_guest_lookup_uses_canonical_metadata_instead_of_inventory(self):
         source = (ROOT / 'backend/PVE/API2/BetterDocker.pm').read_text()
         functions = []
