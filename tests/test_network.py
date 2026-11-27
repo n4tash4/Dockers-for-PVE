@@ -15,6 +15,21 @@ class NetworkTests(unittest.TestCase):
         conflict = patch('dctlib.network_security.acquired', side_effect=lambda info, value, family: value)
         conflict.start(); self.addCleanup(conflict.stop)
 
+    def test_firewall_preparation_does_not_compose_up_a_paused_guest(self):
+        from dctlib.network import prepare_firewall
+        info = dict(INFO, firewall=0, interfaces={'net0': {}})
+        for states, composed in ((['paused'], False), (['running', 'paused'], False), (['exited'], True), ([], True)):
+            with self.subTest(states=states), tempfile.TemporaryDirectory() as temporary:
+                (Path(temporary) / IDENTIFIER).mkdir()
+                records = [{'id': str(index) * 64, 'state': state} for index, state in enumerate(states)]
+                with patch.object(worker, 'ROOT', Path(temporary)), \
+                        patch.object(worker, 'container_records', return_value=records), \
+                        patch.object(worker, 'compose_base', return_value=['compose']), \
+                        patch.object(worker, 'run') as run:
+                    prepare_firewall(info)
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(['compose', 'up', '--no-start', '--no-recreate'] in commands, composed)
+                self.assertTrue(any(command[-1] == 'apply' for command in commands))
     def test_incoming_dhcp_requires_matching_guest_and_target(self):
         import stat
         from types import SimpleNamespace

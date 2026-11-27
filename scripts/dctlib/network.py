@@ -429,7 +429,9 @@ def prepare_firewall(info):
     if info.get('firewall'):
         worker.firewall_check(info['id'], info['node'])
     directory = worker.ROOT / info['id']
-    if not (directory / 'snapshot-restored.json').exists():
+    # Compose 5.8 "up --no-start" still tries to start a paused container and fails; paused containers already exist.
+    paused = any(record['state'] == 'paused' for record in worker.container_records(info['id']))
+    if not (directory / 'snapshot-restored.json').exists() and not paused:
         worker.run(worker.compose_base(directory, info['id']) + ['up', '--no-start', '--no-recreate'], timeout=1800)
     worker.run([str(worker.HELPERS / 'firewall.py'), 'apply'])
     worker.run([str(worker.HELPERS / 'firewall.py'), 'verify', info['id']])

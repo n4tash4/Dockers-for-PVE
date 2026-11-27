@@ -169,7 +169,7 @@ class NetworkIsolation(unittest.TestCase):
             self.assertNotIn('-F INPUT',command.call_args.kwargs['input'])
 
     def test_prepare_checks_actual_generation_before_start(self):
-        with patch.object(w,'node_runtime') as runtime,patch.object(w,'firewall_check'),patch.object(w,'run') as run:
+        with patch.object(w,'node_runtime') as runtime,patch.object(w,'firewall_check'),patch.object(w,'container_records',return_value=[]),patch.object(w,'run') as run:
             runtime.load.return_value=SimpleNamespace(rootless=False)
             network.prepare_firewall(info())
             self.assertEqual(run.call_args.args[0][-2:],['verify',ID])
