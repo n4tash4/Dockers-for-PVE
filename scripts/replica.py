@@ -69,7 +69,7 @@ def prepare(identifier, node, lock_fd=None):
             if size > volume['size_mib']:
                 with worker.locked(identifier):
                     inspected = worker.pve_storage(identifier, 'resize', volid=volume['volid'], size_mib=size)
-                    check = worker.run(['e2fsck', '-p', inspected['path']], check=False, capture_output=True)
+                    check = worker.run(['e2fsck', '-fp', inspected['path']], check=False, capture_output=True)
                     if check.returncode not in (0, 1):
                         raise ValueError('Replication state filesystem check failed')
                     worker.run(['resize2fs', inspected['path']], capture_output=True)
