@@ -164,7 +164,7 @@ def routing(info, remove=False):
     if info.get('cidr'):
         # Container egress is masqueraded by the host, so only the main table sees it; policy tables match the endpoint source.
         address = ipaddress.ip_interface(info['cidr'])
-        if remove:
+        if remove or info.get('net') == 'net0':
             w.run(['ip', 'route', 'del', str(address.network), 'dev', info['interface'], 'metric', table], check=False, capture_output=True)
         else:
             w.run(['ip', 'route', 'replace', str(address.network), 'dev', info['interface'], 'src', str(address.ip), 'metric', table])

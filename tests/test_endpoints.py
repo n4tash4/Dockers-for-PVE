@@ -77,6 +77,17 @@ class EndpointsTests(unittest.TestCase):
             endpoint_network.routing(info, remove=True)
         self.assertIn(['ip', 'route', 'del', '192.168.24.0/24', 'dev', 'bbX', 'metric', '100011'], calls)
         self.assertNotIn(route, calls)
+    def test_net0_gets_no_main_table_route(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        info = {'id': ID, 'net': 'net0', 'interface': 'bdX', 'cidr': '192.168.20.23/24'}
+        calls = []
+        with patch.object(endpoint_network, 'route_table', return_value=100010), \
+                patch.object(w, 'capture', return_value='[]'), \
+                patch.object(w, 'run', side_effect=lambda command, **_: calls.append(command)):
+            endpoint_network.routing(info)
+        self.assertFalse([c for c in calls if c[1:3] == ['route', 'replace']])
+        self.assertIn(['ip', 'route', 'del', '192.168.20.0/24', 'dev', 'bdX', 'metric', '100010'], calls)
 
     def bridge_fixture(self, present):
         from dctlib import projects as w
