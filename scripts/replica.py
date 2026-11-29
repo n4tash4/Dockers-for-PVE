@@ -72,7 +72,11 @@ def prepare(identifier, node, lock_fd=None):
             size = max(256, (2 * tar_size + margin + 1048575) // 1048576)
             if size > volume['size_mib']:
                 with worker.locked(identifier):
-                    inspected = worker.pve_storage(identifier, 'resize', volid=volume['volid'], size_mib=size)
+                    # A resize that timed out may still have grown the zvol, so finish the filesystem grow instead of resizing again.
+                    inspected = worker.pve_storage(identifier, 'inspect', volid=volume['volid'])
+                    if inspected['size_mib'] < size:
+                        inspected = worker.pve_storage(identifier, 'resize', volid=volume['volid'], size_mib=size)
+                    size = max(size, inspected['size_mib'])
                     check = worker.run(['e2fsck', '-fp', inspected['path']], check=False, capture_output=True)
                     if check.returncode not in (0, 1):
                         raise ValueError('Replication state filesystem check failed')
