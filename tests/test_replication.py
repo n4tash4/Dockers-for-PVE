@@ -56,6 +56,45 @@ class ReplicationTests(unittest.TestCase):
                 replica.prepare(ID, 'pve', 1)
             mount.assert_not_called()
 
+    def prepare_with_volume_size(self, actual_mib):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'
+            metadata = Path(temporary) / 'metadata'
+            metadata.mkdir(); (root / ID).mkdir(parents=True)
+            recorded = {'volid': 'zfs:vm-100-disk-1', 'size_mib': 100}
+
+            def storage(identifier, action, **values):
+                size = values['size_mib'] if action == 'resize' else actual_mib
+                return {'volid': values['volid'], 'path': '/dev/zvol/test', 'size_mib': size}
+
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                    patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
+                    patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100}), \
+                    patch.object(replica, 'ensure', return_value=dict(recorded)), \
+                    patch.object(state, 'capture_state'), \
+                    patch.object(state, 'pack_state', side_effect=lambda source, tar: tar.write_bytes(b'x' * 1048576)), \
+                    patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
+                    patch.object(worker, 'pve_storage', side_effect=storage) as pve, \
+                    patch.object(worker, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                replica.prepare(ID, 'pve', 1)
+                record = replica.record(ID)
+            commands = [call.args[0][0] for call in run.call_args_list]
+            return [call.args[1] for call in pve.call_args_list], commands, record
+
+    def test_grown_zvol_after_resize_timeout_finishes_filesystem_grow(self):
+        actions, commands, record = self.prepare_with_volume_size(300)
+        self.assertEqual(actions, ['inspect'])
+        self.assertEqual(commands[:2], ['e2fsck', 'resize2fs'])
+        self.assertEqual(record['size_mib'], 300)
+
+    def test_small_zvol_is_resized_before_filesystem_grow(self):
+        actions, commands, record = self.prepare_with_volume_size(200)
+        self.assertEqual(actions, ['inspect', 'resize'])
+        self.assertEqual(commands[:2], ['e2fsck', 'resize2fs'])
+        self.assertEqual(record['size_mib'], 256)
+
     def test_replication_requires_zfs_before_allocating(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
