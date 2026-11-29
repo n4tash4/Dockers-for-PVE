@@ -12,8 +12,8 @@ use PVE::JSONSchema;
 use PVE::Tools;
 use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL :flock);
 die "Root required\n" if $>;
-local $/;
-my $p = decode_json(<STDIN>);
+# Slurp only here: a file-wide $/ would break PVE's own line reads, such as the task index in fork_worker.
+my $p = decode_json(do { local $/; <STDIN> });
 my $id = $p->{id};
 die "Invalid project\n" unless $id =~ /\A[0-9a-f]{32}\z/;
 my $base = "/var/lib/betterdocker/projects/$id";
@@ -34,7 +34,7 @@ sub read_json {
         return decode_json($text);
     }
     open(my $fh, '<', $path) or die "$path: $!\n";
-    return decode_json(<$fh>);
+    return decode_json(do { local $/; <$fh> });
 }
 sub durable_json {
     my ($path, $value) = @_;
@@ -159,7 +159,11 @@ if ($action eq 'linked-clone') {
     my $size = $p->{size_mib} * 1048576;
     my ($old) = PVE::Storage::volume_size_info($cfg, $volid);
     die "Disks may only grow\n" unless $size > $old;
-    PVE::Storage::volume_resize($cfg, $volid, $size, 0);
+    # Outside a worker task PVE gives each zfs command 10 seconds, and a volsize change can take longer.
+    my $rpc = eval { PVE::RPCEnvironment::get() } // PVE::RPCEnvironment->init('cli');
+    my $upid = $rpc->fork_worker('dctresize', $vmid, undef, sub { PVE::Storage::volume_resize($cfg, $volid, $size, 0) });
+    my $status = PVE::Tools::upid_read_status($upid);
+    die "Volume resize failed: $status\n" if PVE::Tools::upid_status_is_error($status);
 } elsif ($action =~ /\A(snapshot|rollback|snapshot-delete|rollback-check|snapshot-export|snapshot-export-cleanup)\z/) {
     my $name = $p->{name};
     die "Invalid snapshot\n" unless $name =~ /\A[a-zA-Z][a-zA-Z0-9_-]{0,39}\z/;
