@@ -65,7 +65,11 @@ def prepare(identifier, node, lock_fd=None):
             temporary = Path(temporary)
             state.capture_state(identifier, node, temporary / 'state', lock_fd=lock_fd)
             state.pack_state(temporary / 'state', temporary / 'state.tar')
-            size = max(256, (2 * (temporary / 'state.tar').stat().st_size + 64 * 1048576 + 1048575) // 1048576)
+            tar_size = (temporary / 'state.tar').stat().st_size
+            # The old and new state.tar coexist until the rename, and ext4 metadata
+            # takes about 7% of the volume, so a fixed 64 MiB margin is not enough.
+            margin = max(64 * 1048576, tar_size // 4)
+            size = max(256, (2 * tar_size + margin + 1048575) // 1048576)
             if size > volume['size_mib']:
                 with worker.locked(identifier):
                     inspected = worker.pve_storage(identifier, 'resize', volid=volume['volid'], size_mib=size)
