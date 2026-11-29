@@ -77,6 +77,9 @@ def ensure_link(info):
                 w.run(['ip', 'link', 'add', 'link', info['bridge'], 'name', parent, 'type', 'vlan', 'id', str(info['tag'])])
                 w.run(['ip', 'link', 'set', 'dev', parent, 'alias', info['owner']])
             w.run(['ip', 'link', 'set', 'dev', parent, 'up'])
+        ensure_bridge_vid(info['bridge'], info['tag'], info['id'] + ':' + info['net'])
+        # The VLAN device carries the host MAC and would otherwise answer ARP for the macvlan's address too.
+        w.run(['sysctl', '-q', '-w', 'net.ipv4.conf.' + parent + '.arp_ignore=1'])
     existing = next((link for link in links if link['ifname'] == info['interface']), None)
     aliases = (info['owner'], 'betterdocker:' + info['id']) if info['net'] == 'net0' else (info['owner'],)
     if existing and (existing.get('ifalias') not in aliases or existing.get('linkinfo', {}).get('info_kind') != 'macvlan' or existing.get('link') != parent):
@@ -97,6 +100,44 @@ def ensure_link(info):
         from .ipv6_controls import ensure
         ensure(info)
     return parent
+
+
+def bridge_vids(bridge):
+    from . import projects as w
+    vids = set()
+    for row in json.loads(w.capture(['bridge', '-j', 'vlan', 'show', 'dev', bridge]) or '[]'):
+        for entry in row.get('vlans', []):
+            vids.update(range(entry['vlan'], entry.get('vlanEnd', entry['vlan']) + 1))
+    return vids
+
+
+def ensure_bridge_vid(bridge, tag, owner):
+    # A VLAN-aware bridge drops the host's own egress on a VID that its self entry lacks.
+    from . import projects as w
+    registry = w.ROOT.parent / 'bridge-vlans.json'
+    saved = read_json(registry) if registry.exists() else {}
+    key = bridge + ':' + str(tag)
+    if tag not in bridge_vids(bridge):
+        w.run(['bridge', 'vlan', 'add', 'dev', bridge, 'vid', str(tag), 'self'])
+    elif key not in saved:
+        return  # The host owns this VID.
+    if owner not in saved.get(key, []):
+        saved[key] = saved.get(key, []) + [owner]
+        w.write_json(registry, saved)
+
+
+def release_bridge_vid(bridge, tag, owner):
+    from . import projects as w
+    registry = w.ROOT.parent / 'bridge-vlans.json'
+    saved = read_json(registry) if registry.exists() else {}
+    key = bridge + ':' + str(tag)
+    if owner not in saved.get(key, []):
+        return
+    saved[key].remove(owner)
+    if not saved[key]:
+        del saved[key]
+        w.run(['bridge', 'vlan', 'del', 'dev', bridge, 'vid', str(tag), 'self'], check=False, capture_output=True)
+    w.write_json(registry, saved)
 
 
 def route_table(info, allocate=True):
@@ -120,6 +161,13 @@ def route_table(info, allocate=True):
 def routing(info, remove=False):
     from . import projects as w
     table = str(route_table(info))
+    if info.get('cidr'):
+        # Container egress is masqueraded by the host, so only the main table sees it; policy tables match the endpoint source.
+        address = ipaddress.ip_interface(info['cidr'])
+        if remove:
+            w.run(['ip', 'route', 'del', str(address.network), 'dev', info['interface'], 'metric', table], check=False, capture_output=True)
+        else:
+            w.run(['ip', 'route', 'replace', str(address.network), 'dev', info['interface'], 'src', str(address.ip), 'metric', table])
     for version, key, gateway in ((4, 'cidr', 'gw'), (6, 'cidr6', 'gw6')):
         rules = json.loads(w.capture(['ip', '-' + str(version), '-j', 'rule', 'show']))
         for rule in rules:
@@ -250,6 +298,8 @@ def remove(info):
         for link in sorted(links, key=lambda row: row.get('linkinfo', {}).get('info_kind') == 'vlan'):
             if link['ifname'] == endpoint['interface'] and link.get('ifalias') in aliases or link.get('ifalias') == endpoint['owner'] and link.get('linkinfo', {}).get('info_kind') == 'vlan':
                 w.run(['ip', 'link', 'del', 'dev', link['ifname']])
+        if endpoint.get('tag'):
+            release_bridge_vid(endpoint['bridge'], endpoint['tag'], info['id'] + ':' + endpoint['net'])
 
 
 def candidate(identifier, info, values):

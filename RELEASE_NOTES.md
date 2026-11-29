@@ -1,4 +1,8 @@
 # Release notes
+## Unreleased
+- Fix additional tagged interfaces (net1 and later) that were created but unreachable. Add the VLAN to the VLAN-aware bridge's own VID list, so host egress on the VLAN is not dropped, and release it again when the last interface using it is removed.
+- Set `arp_ignore=1` on the VLAN device so that only the endpoint's macvlan answers ARP for its address.
+- Add a main-table route for each interface's subnet, so container traffic reaches hosts on the attached VLAN instead of leaving through the host default route.
 
 ## 0.20.2 (prerelease)
 

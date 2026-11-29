@@ -24,6 +24,8 @@ class EndpointsTests(unittest.TestCase):
                {'priority': 10001, 'src': 'all', 'fwmark': '100009', 'table': '100009'}]
         rules = {4: copy.deepcopy(other + own), 6: []}
         def ip_rule(command, **_):
+            if not command[1].startswith('-'):
+                return None
             version = int(command[1][1:])
             if command[2:4] != ['rule', 'del'] and command[2:4] != ['rule', 'add']:
                 return None
@@ -51,6 +53,102 @@ class EndpointsTests(unittest.TestCase):
             endpoint_network.routing(info)
         self.assertEqual([rule for rule in rules[4] if rule['table'] == '100010'], other)
         self.assertEqual(len([rule for rule in rules[4] if rule['table'] == '100009']), 2)
+    def test_extra_interface_route_in_main_table(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        info = {'id': ID, 'net': 'net4', 'interface': 'bbX', 'cidr': '192.168.24.251/24'}
+        route = ['ip', 'route', 'replace', '192.168.24.0/24', 'dev', 'bbX', 'src', '192.168.24.251', 'metric', '100011']
+        for _ in range(2):
+            calls = []
+            with patch.object(endpoint_network, 'route_table', return_value=100011), \
+                    patch.object(w, 'capture', return_value='[]'), \
+                    patch.object(w, 'run', side_effect=lambda command, **_: calls.append(command)):
+                endpoint_network.routing(info)
+            self.assertEqual(calls.count(route), 1)
+            self.assertFalse([c for c in calls if c[2:4] == ['rule', 'add']])
+        calls = []
+        with patch.object(endpoint_network, 'route_table', return_value=100011), \
+                patch.object(w, 'capture', return_value='[]'), \
+                patch.object(w, 'run', side_effect=lambda command, **_: calls.append(command)):
+            endpoint_network.routing(dict(info, gw='192.168.24.1'))
+            self.assertIn(route, calls)
+            self.assertTrue([c for c in calls if c[2:4] == ['rule', 'add']])
+            calls.clear()
+            endpoint_network.routing(info, remove=True)
+        self.assertIn(['ip', 'route', 'del', '192.168.24.0/24', 'dev', 'bbX', 'metric', '100011'], calls)
+        self.assertNotIn(route, calls)
+
+    def bridge_fixture(self, present):
+        from dctlib import projects as w
+        calls = []
+        def capture(command):
+            if command[:3] == ['bridge', '-j', 'vlan']:
+                return json.dumps([{'ifname': 'vmbr0', 'vlans': [{'vlan': 1, 'vlanEnd': 3}] + [{'vlan': v} for v in sorted(present)]}])
+            return '[]'
+        def run(command, **_):
+            calls.append(command)
+            if command[:3] == ['bridge', 'vlan', 'add']:
+                present.add(int(command[6]))
+            if command[:3] == ['bridge', 'vlan', 'del']:
+                present.discard(int(command[6]))
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        root = Path(folder.name) / 'projects'; root.mkdir()
+        return calls, root, patch.object(w, 'ROOT', root), patch.object(w, 'capture', side_effect=capture), patch.object(w, 'run', side_effect=run)
+
+    def test_bridge_vid_added_recorded_and_released_by_last_owner(self):
+        from dctlib import endpoint_network as n
+        present = set()
+        calls, root, *patches = self.bridge_fixture(present)
+        add = ['bridge', 'vlan', 'add', 'dev', 'vmbr0', 'vid', '24', 'self']
+        delete = ['bridge', 'vlan', 'del', 'dev', 'vmbr0', 'vid', '24', 'self']
+        with patches[0], patches[1], patches[2]:
+            n.ensure_bridge_vid('vmbr0', 24, 'a:net1')
+            n.ensure_bridge_vid('vmbr0', 24, 'a:net1')
+            n.ensure_bridge_vid('vmbr0', 24, 'b:net1')
+            self.assertEqual(calls.count(add), 1)
+            self.assertEqual(json.loads((root.parent / 'bridge-vlans.json').read_text()), {'vmbr0:24': ['a:net1', 'b:net1']})
+            n.release_bridge_vid('vmbr0', 24, 'a:net1')
+            self.assertNotIn(delete, calls)
+            n.release_bridge_vid('vmbr0', 24, 'b:net1')
+            self.assertEqual(calls.count(delete), 1)
+            present.discard(24)
+            n.ensure_bridge_vid('vmbr0', 24, 'a:net1')
+            present.discard(24)  # dropped by ifreload
+            n.ensure_bridge_vid('vmbr0', 24, 'a:net1')
+            self.assertEqual(calls.count(add), 3)
+
+    def test_host_owned_bridge_vid_is_never_added_or_deleted(self):
+        from dctlib import endpoint_network as n
+        calls, root, *patches = self.bridge_fixture({100})
+        with patches[0], patches[1], patches[2]:
+            n.ensure_bridge_vid('vmbr0', 100, 'a:net3')
+            n.release_bridge_vid('vmbr0', 100, 'a:net3')
+        self.assertFalse([c for c in calls if c[:2] == ['bridge', 'vlan']])
+        self.assertFalse((root.parent / 'bridge-vlans.json').exists())
+
+    def test_ensure_link_tagged_sets_vid_and_arp_ignore(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network as n
+        info = {'id': ID, 'net': 'net4', 'bridge': 'vmbr0', 'tag': 24, 'interface': 'bbX', 'owner': 'o', 'hwaddr': 'aa:bb:cc:dd:ee:ff'}
+        shared = [{'ifname': 'vlan100', 'link': 'vmbr0', 'linkinfo': {'info_kind': 'vlan', 'info_data': {'id': 100}}}]
+        for tag, links, parent in ((24, [], 'bbXv4'), (100, shared, 'vlan100')):
+            calls = []
+            with patch.object(w, 'capture', side_effect=lambda c: json.dumps(links)), \
+                    patch.object(w, 'run', side_effect=lambda c, **_: calls.append(c)), \
+                    patch.object(n, 'ensure_bridge_vid') as vid:
+                self.assertEqual(n.ensure_link(dict(info, tag=tag, interface='bbX')), parent)
+            vid.assert_called_once_with('vmbr0', tag, ID + ':net4')
+            self.assertIn(['sysctl', '-q', '-w', 'net.ipv4.conf.' + parent + '.arp_ignore=1'], calls)
+
+    def test_remove_releases_bridge_vid(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network as n
+        endpoint = {'id': ID, 'net': 'net4', 'bridge': 'vmbr0', 'tag': 24, 'interface': 'bbX', 'owner': 'o', 'ipv4mode': 'static'}
+        with patch.object(n.model, 'resolved', return_value={'net4': endpoint}), patch.object(n, 'routing'), \
+                patch.object(n, 'release_bridge_vid') as release, patch.object(w, 'run'), patch.object(w, 'capture', return_value='[]'):
+            n.remove({'id': ID})
+        release.assert_called_once_with('vmbr0', 24, ID + ':net4')
+
     def test_addressless_refresh_does_not_recreate_instances(self):
         from dctlib import projects as w
         from dctlib.endpoint_network import sync

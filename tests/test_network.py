@@ -99,7 +99,8 @@ class NetworkTests(unittest.TestCase):
         host = {'ifname': 'vlan20', 'link': 'vmbr0', 'ifalias': None,
                 'linkinfo': {'info_kind': 'vlan', 'info_data': {'protocol': '802.1Q', 'id': 20}}}
         from dctlib import endpoint_network
-        with patch.object(worker, 'capture', return_value=json.dumps([host])), patch.object(worker, 'run') as run:
+        with patch.object(worker, 'capture', return_value=json.dumps([host])), patch.object(worker, 'run') as run, \
+                patch.object(endpoint_network, 'ensure_bridge_vid'):
             parent = endpoint_network.ensure_link(self.vlan_endpoint())
         calls = [call.args[0] for call in run.call_args_list]
         self.assertEqual(parent, 'vlan20')
@@ -111,7 +112,8 @@ class NetworkTests(unittest.TestCase):
         other = {'ifname': 'vlan30', 'link': 'vmbr0', 'ifalias': None,
                  'linkinfo': {'info_kind': 'vlan', 'info_data': {'protocol': '802.1Q', 'id': 30}}}
         from dctlib import endpoint_network
-        with patch.object(worker, 'capture', return_value=json.dumps([other])), patch.object(worker, 'run') as run:
+        with patch.object(worker, 'capture', return_value=json.dumps([other])), patch.object(worker, 'run') as run, \
+                patch.object(endpoint_network, 'ensure_bridge_vid'):
             parent = endpoint_network.ensure_link(self.vlan_endpoint())
         calls = [call.args[0] for call in run.call_args_list]
         self.assertEqual(parent, INFO['interface'][:11] + 'v0')
