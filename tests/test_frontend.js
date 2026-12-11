@@ -77,16 +77,16 @@ const ipv4 = network.column2.find(field => field.xtype === 'radiogroup');
 assert.equal(ipv4.items.find(item => item.inputValue === 'dhcp').checked, true);
 assert.equal(network.column2.find(field => field.name === 'address').disabled, true);
 const stubField = initial => ({ state: { disabled: false, hidden: false }, value: initial,
-    setDisabled(value) { this.state.disabled = value; }, setHidden(value) { this.state.hidden = value; },
+    setDisabled(value) { this.state.disabled = value; }, setHidden(value) { this.state.hidden = value; }, setEmptyText(value) { this.state.emptyText = value; },
     getValue() { return this.value; } });
-const networkStub = { address: stubField(''), mode: stubField({ ipv4mode: 'dhcp' }), tag: stubField(''), gw: stubField(''), inherited: stubField('') };
+const networkStub = { address: stubField(''), mode: stubField({ ipv4mode: 'dhcp' }), tag: stubField(''), gw: stubField('') };
 const networkWindow = { down: selector => ({ '[name=address]': networkStub.address, '#ipv4mode': networkStub.mode, '[name=tag]': networkStub.tag,
-    '[name=gw]': networkStub.gw, '#inheritedGateway': networkStub.inherited })[selector] };
+    '[name=gw]': networkStub.gw })[selector] };
 const trigger = { up: () => networkWindow };
 networkStub.mode.value = { ipv4mode: 'static' };
 ipv4.listeners.change(trigger);
 assert.equal(networkStub.address.state.disabled, false);
-assert.deepEqual([networkStub.gw.state.hidden, networkStub.gw.state.disabled, networkStub.inherited.state.hidden], [true, true, false]);
+assert.deepEqual([networkStub.gw.state.hidden, networkStub.gw.state.disabled, networkStub.gw.state.emptyText], [false, false, 'Inherited from host routing'], 'untagged static can set a gateway');
 networkStub.mode.value = { ipv4mode: 'dhcp' };
 ipv4.listeners.change(trigger);
 assert.equal(networkStub.address.state.disabled, true);
@@ -94,10 +94,10 @@ const tagField = network.column1.find(field => field.name === 'tag');
 assert.equal(tagField.maxValue, 4094);
 networkStub.tag.value = 20;
 tagField.listeners.change(trigger);
-assert.deepEqual([networkStub.gw.state.hidden, networkStub.gw.state.disabled, networkStub.inherited.state.hidden], [false, true, true], 'tagged DHCP shows no gateway input');
+assert.deepEqual([networkStub.gw.state.hidden, networkStub.gw.state.disabled], [false, true], 'tagged DHCP disables the gateway input');
 networkStub.mode.value = { ipv4mode: 'static' };
 tagField.listeners.change(trigger);
-assert.deepEqual([networkStub.gw.state.hidden, networkStub.gw.state.disabled, networkStub.inherited.state.hidden], [false, false, true], 'tagged static asks for a gateway');
+assert.deepEqual([networkStub.gw.state.hidden, networkStub.gw.state.disabled, networkStub.gw.state.emptyText], [false, false, 'None, own subnet only'], 'tagged static asks for a gateway');
 const inserted = [];
 const user = { ownerCt: { items: { indexOf: () => 2 }, insert: (_, button) => inserted.push(button) } };
 const workspace = { down: () => user };
@@ -1714,6 +1714,10 @@ Object.assign(formValues, { tag: 20, ipv4mode: 'static', address: '192.0.2.50/24
 confirmCard.listeners.show.call(cardScope);
 assert.equal(reviewValues.find(row => row.key === 'VLAN Tag').value, 20);
 assert.equal(reviewValues.find(row => row.key === 'Gateway (IPv4)').value, '192.0.2.1');
+Object.assign(formValues, { tag: '', gw: '10.21.0.1' });
+confirmCard.listeners.show.call(cardScope);
+assert.equal(reviewValues.find(row => row.key === 'Gateway (IPv4)').value, '10.21.0.1', 'untagged static shows its gateway');
+Object.assign(formValues, { tag: 20, gw: '192.0.2.1' });
 wizardValid = false;
 confirmCard.onSubmit.call(cardScope);
 assert.equal(formRequests.length, 0);

@@ -44,8 +44,10 @@ def preflight(data, identifier=None):
                 raise ValueError('Address belongs to another DCT')
             already = any(link['ifname'] == owned and any(e.get('local') == address for e in link.get('addr_info', [])) for link in all_addresses)
             if key == 'cidr' and not value['tag']:
-                _, subnets = w.bridge_addresses(value['bridge'])
-                if not any(ipaddress.IPv4Interface(value[key]).network == subnet for subnet in subnets):
+                _, subnets = w.bridge_addresses(value['bridge'], require_subnet=False)
+                if not subnets and not value['gw']:
+                    raise ValueError('This bridge has no host IPv4 subnet; set a gateway so the endpoint routes through its own table')
+                if subnets and not any(ipaddress.IPv4Interface(value[key]).network == subnet for subnet in subnets):
                     raise ValueError('IPv4/CIDR must match a connected bridge subnet')
             if not already and not value['tag']:
                 command = ['arping', '-D', '-I', value['bridge'], '-c', '3', '-w', '4', address] if key == 'cidr' else ['ndisc6', '-q', '-r', '1', address, value['bridge']]
@@ -158,13 +160,18 @@ def route_table(info, allocate=True):
     return saved[key]
 
 
+def host_lacks_subnet(info):
+    from . import projects as w
+    if info.get('tag') or not info.get('gw'):
+        return False
+    return not w.bridge_addresses(info['bridge'], require_subnet=False)[1]
 def routing(info, remove=False):
     from . import projects as w
     table = str(route_table(info))
     if info.get('cidr'):
         # Container egress is masqueraded by the host, so only the main table sees it; policy tables match the endpoint source.
         address = ipaddress.ip_interface(info['cidr'])
-        if remove or info.get('net') == 'net0':
+        if remove or info.get('net') == 'net0' and not host_lacks_subnet(info):
             w.run(['ip', 'route', 'del', str(address.network), 'dev', info['interface'], 'metric', table], check=False, capture_output=True)
         else:
             w.run(['ip', 'route', 'replace', str(address.network), 'dev', info['interface'], 'src', str(address.ip), 'metric', table])

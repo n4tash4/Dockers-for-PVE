@@ -11,18 +11,16 @@ import runtime as node_runtime
 NETWORK_KEYS = ('bridge', 'ipv4mode', 'cidr', 'hwaddr', 'mtu', 'firewall')
 
 
-def bridge_addresses(bridge):
-    interfaces = json.loads(worker.capture(['ip', '-j', '-4', 'address', 'show']))
-    selected = next((interface for interface in interfaces if interface['ifname'] == bridge), None)
-    if not selected or not Path('/sys/class/net', bridge, 'bridge').is_dir():
+def bridge_addresses(bridge, require_subnet=True):
+    if not Path('/sys/class/net', bridge, 'bridge').is_dir():
         raise ValueError('The selected interface is not a Linux bridge')
+    interfaces = json.loads(worker.capture(['ip', '-j', '-4', 'address', 'show']))
+    selected = next((interface for interface in interfaces if interface['ifname'] == bridge), {})
     networks = [ipaddress.IPv4Network(f"{entry['local']}/{entry['prefixlen']}", strict=False)
                 for entry in selected.get('addr_info', []) if entry.get('prefixlen', 32) < 31]
-    if not networks:
-        raise ValueError('Select a bridge with a connected IPv4 subnet; project routing is inherited from the host')
+    if require_subnet and not networks:
+        raise ValueError('This bridge has no host IPv4 subnet; set a gateway so the project routes through its own table')
     return interfaces, networks
-
-
 def check_address(address, bridge, identifier=None, owned_interface=None, probe=False):
     address = ipaddress.IPv4Address(address)
     interfaces, networks = worker.bridge_addresses(bridge)
