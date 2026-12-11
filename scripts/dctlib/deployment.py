@@ -29,12 +29,10 @@ def validate(data):
     gateway = data.get('gw', '')
     if not isinstance(gateway, str):
         raise ValueError('Gateway must be text')
-    if gateway and not tag:
-        raise ValueError('A gateway needs a VLAN tag; untagged deployments use the host route')
     data = {key: value for key, value in data.items() if key not in ('tag', 'gw')}
     if (tag or gateway) and 'interfaces' in data:
         raise ValueError('Set the VLAN tag and gateway in the network editor')
-    if tag:
+    if tag or gateway:
         net0 = {key: data[key] for key in ('bridge', 'ipv4mode', 'cidr', 'hwaddr', 'mtu', 'firewall') if key in data}
         net0.setdefault('ipv4mode', 'static')
         if net0['ipv4mode'] == 'static':

@@ -1,5 +1,6 @@
 """Network model contracts and preservation of independently assigned ports."""
 import copy
+import ipaddress
 import json
 from pathlib import Path
 import subprocess
@@ -46,8 +47,9 @@ class EndpointsTests(unittest.TestCase):
                 if matches:
                     raise subprocess.CalledProcessError(2, command)
                 rules[version].append(dict(selectors, src=selectors.get('src', 'all')))
-        info = {'id': 'cd' * 16, 'net': 'net0', 'interface': 'bdcdcdcdcdcdcd', 'cidr': '192.168.21.5/24', 'gw': '192.168.21.1'}
+        info = {'id': 'cd' * 16, 'net': 'net0', 'bridge': 'vmbr0', 'interface': 'bdcdcdcdcdcdcd', 'cidr': '192.168.21.5/24', 'gw': '192.168.21.1'}
         with patch.object(endpoint_network, 'route_table', return_value=100009), \
+                patch.object(w, 'bridge_addresses', return_value=([], [ipaddress.IPv4Network('192.168.21.0/24')])), \
                 patch.object(w, 'capture', side_effect=lambda command: json.dumps(rules[int(command[1][1:])])), \
                 patch.object(w, 'run', side_effect=ip_rule):
             endpoint_network.routing(info)
@@ -88,6 +90,64 @@ class EndpointsTests(unittest.TestCase):
             endpoint_network.routing(info)
         self.assertFalse([c for c in calls if c[1:3] == ['route', 'replace']])
         self.assertIn(['ip', 'route', 'del', '192.168.20.0/24', 'dev', 'bdX', 'metric', '100010'], calls)
+
+    def sdn_preflight(self, bridge_exists=True, **endpoint):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        links = [{'ifname': 'vx21', 'mtu': 1500, 'linkinfo': {}}]
+        value = {'bridge': 'vx21', 'ipv4mode': 'static', 'cidr': '10.21.0.5/24'} | endpoint
+        with patch.object(w, 'capture', side_effect=lambda command: json.dumps(links) if 'link' in command else '[]'), \
+                patch.object(w, 'summaries', return_value=[]), patch.object(w, 'check_sdn_bridge'), \
+                patch.object(w, 'trusted_management', return_value=True), \
+                patch.object(Path, 'is_dir', return_value=bridge_exists), \
+                patch.object(endpoint_network.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            endpoint_network.preflight({'interfaces': {'net0': value}})
+    def test_untagged_bridge_without_host_subnet_accepts_gateway(self):
+        self.sdn_preflight(gw='10.21.0.1')
+    def test_untagged_bridge_without_host_subnet_requires_gateway(self):
+        with self.assertRaisesRegex(ValueError, 'no host IPv4 subnet'):
+            self.sdn_preflight()
+    def test_non_bridge_is_still_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Select a Linux bridge'):
+            self.sdn_preflight(bridge_exists=False, gw='10.21.0.1')
+    def test_untagged_bridge_with_host_subnet_still_must_match(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        host = [{'ifname': 'vmbr0', 'addr_info': [{'local': '192.0.2.28', 'prefixlen': 24}]}]
+        links = [{'ifname': 'vmbr0', 'mtu': 1500, 'linkinfo': {}}]
+        def capture(command):
+            return json.dumps(links if 'link' in command else host if command[2:4] == ['-4', 'address'] else [])
+        with patch.object(w, 'capture', side_effect=capture), patch.object(w, 'summaries', return_value=[]), \
+                patch.object(w, 'check_sdn_bridge'), patch.object(w, 'trusted_management', return_value=True), \
+                patch.object(Path, 'is_dir', return_value=True), \
+                patch.object(endpoint_network.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            with self.assertRaisesRegex(ValueError, 'connected bridge subnet'):
+                endpoint_network.preflight({'interfaces': {'net0': {'bridge': 'vmbr0', 'ipv4mode': 'static', 'cidr': '10.21.0.5/24'}}})
+            endpoint_network.preflight({'interfaces': {'net0': {'bridge': 'vmbr0', 'ipv4mode': 'static', 'cidr': '192.0.2.50/24'}}})
+    def test_net0_with_host_subnet_and_gateway_keeps_host_route(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        info = {'id': ID, 'net': 'net0', 'bridge': 'vmbr0', 'interface': 'bdX', 'cidr': '192.168.20.23/24', 'gw': '192.168.20.1'}
+        calls = []
+        with patch.object(endpoint_network, 'route_table', return_value=100010), \
+                patch.object(w, 'bridge_addresses', return_value=([], [ipaddress.IPv4Network('192.168.20.0/24')])), \
+                patch.object(w, 'capture', return_value='[]'), \
+                patch.object(w, 'run', side_effect=lambda command, **_: calls.append(command)):
+            endpoint_network.routing(info)
+        self.assertFalse([c for c in calls if c[1:3] == ['route', 'replace']])
+    def test_net0_without_host_subnet_gets_main_table_route(self):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        info = {'id': ID, 'net': 'net0', 'bridge': 'vx21', 'interface': 'bdX', 'cidr': '10.21.0.5/24', 'gw': '10.21.0.1'}
+        calls = []
+        with patch.object(endpoint_network, 'route_table', return_value=100010), \
+                patch.object(Path, 'is_dir', return_value=True), \
+                patch.object(w, 'capture', return_value='[]'), \
+                patch.object(w, 'run', side_effect=lambda command, **_: calls.append(command)):
+            endpoint_network.routing(info)
+        self.assertIn(['ip', 'route', 'replace', '10.21.0.0/24', 'dev', 'bdX', 'src', '10.21.0.5', 'metric', '100010'], calls)
+        self.assertIn(['ip', '-4', 'route', 'replace', 'default', 'via', '10.21.0.1', 'dev', 'bdX', 'table', '100010'], calls)
+        self.assertIn(['ip', '-4', 'rule', 'add', 'priority', '10000', 'from', '10.21.0.5', 'table', '100010'], calls)
 
     def bridge_fixture(self, present):
         from dctlib import projects as w

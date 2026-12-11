@@ -108,6 +108,25 @@ class WorkerTests(unittest.TestCase):
         self.assertNotEqual(first[first.index('--project-name') + 1], second[second.index('--project-name') + 1])
         self.assertNotEqual(first[first.index('--project-directory') + 1], second[second.index('--project-directory') + 1])
 
+    def test_bridge_without_host_ipv4_is_still_a_bridge(self):
+        with patch.object(worker, 'capture', return_value=json.dumps(INTERFACES)), patch.object(Path, 'is_dir', return_value=True):
+            with self.assertRaisesRegex(ValueError, 'no host IPv4 subnet'):
+                worker.bridge_addresses('vx21')
+            self.assertEqual(worker.bridge_addresses('vx21', require_subnet=False)[1], [])
+    def test_non_bridge_interface_is_rejected(self):
+        with patch.object(worker, 'capture', return_value=json.dumps(INTERFACES)), patch.object(Path, 'is_dir', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'not a Linux bridge'):
+                worker.bridge_addresses('vmbr0')
+    def test_untagged_gateway_selects_endpoint_model(self):
+        data = worker.validate(dict(BASE, address='10.21.0.5/24', bridge='vx21', gw='10.21.0.1'))
+        net0 = data['interfaces']['net0']
+        self.assertEqual((net0['bridge'], net0['cidr'], net0['gw'], net0['tag']), ('vx21', '10.21.0.5/24', '10.21.0.1', 0))
+        self.assertNotIn('interfaces', worker.validate(dict(BASE, address='192.0.2.50/24')))
+    def test_legacy_untagged_bridge_without_subnet_gets_clear_error(self):
+        with patch.object(worker, 'capture', return_value='[]'), patch.object(Path, 'is_dir', return_value=True), \
+                patch.object(worker, 'check_sdn_bridge'):
+            with self.assertRaisesRegex(ValueError, 'no host IPv4 subnet'):
+                worker.network_preflight(dict(BASE, bridge='vx21'))
     def test_duplicate_project_ip_still_rejected(self):
         with patch.object(worker, 'capture', return_value=json.dumps(INTERFACES)), \
              patch.object(Path, 'is_dir', return_value=True), \
