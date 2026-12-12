@@ -33,7 +33,8 @@ class EndpointsTests(unittest.TestCase):
             fields = dict(zip(command[4::2], command[5::2]))
             selectors = {'priority': int(fields['priority']), 'table': fields.get('table', fields.get('lookup'))}
             if 'suppress_prefixlength' in fields:
-                selectors['suppress_prefixlength'] = int(fields['suppress_prefixlength'])
+                # iproute2 takes suppress_prefixlength but reports suppress_prefixlen in JSON
+                selectors['suppress_prefixlen'] = int(fields['suppress_prefixlength'])
             if 'from' in fields:
                 selectors['src'] = fields['from']
             if 'fwmark' in fields:
@@ -67,7 +68,8 @@ class EndpointsTests(unittest.TestCase):
             fields = dict(zip(command[4::2], command[5::2]))
             selectors = {'priority': int(fields['priority']), 'table': fields.get('table', fields.get('lookup'))}
             if 'suppress_prefixlength' in fields:
-                selectors['suppress_prefixlength'] = int(fields['suppress_prefixlength'])
+                # iproute2 takes suppress_prefixlength but reports suppress_prefixlen in JSON
+                selectors['suppress_prefixlen'] = int(fields['suppress_prefixlength'])
             if 'from' in fields:
                 selectors['src'] = fields['from']
             if 'fwmark' in fields:
@@ -76,6 +78,8 @@ class EndpointsTests(unittest.TestCase):
             if command[3] == 'del':
                 rules[version].remove(matches[0])
             else:
+                if matches:
+                    raise subprocess.CalledProcessError(2, command)
                 rules[version].append(dict(selectors, src=selectors.get('src', 'all')))
         with patch.object(endpoint_network, 'route_table', return_value=100010), \
                 patch.object(w, 'bridge_addresses', return_value=([], [])), \
@@ -88,10 +92,16 @@ class EndpointsTests(unittest.TestCase):
         rules = {4: [], 6: []}
         self.policy_rules_fixture(rules, info)
         self.policy_rules_fixture(rules, info)
-        got = sorted((rule['priority'], rule['table'], rule.get('suppress_prefixlength'), rule.get('src'), rule.get('fwmark')) for rule in rules[4])
+        got = sorted((rule['priority'], rule['table'], rule.get('suppress_prefixlen'), rule.get('src'), rule.get('fwmark')) for rule in rules[4])
         self.assertEqual(got, [(9998, 'local', None, 'all', None), (9999, 'main', 0, 'all', None),
                                (10000, '100010', None, '10.21.0.5', None), (10001, '100010', None, 'all', '100010')])
         self.assertEqual(rules[6], [])
+    def test_existing_shared_rules_are_not_added_again(self):
+        info = {'id': ID, 'net': 'net0', 'bridge': 'vx21', 'interface': 'bdX', 'cidr': '10.21.0.5/24', 'gw': '10.21.0.1'}
+        rules = {4: [{'priority': 9998, 'src': 'all', 'table': 'local'},
+                     {'priority': 9999, 'src': 'all', 'table': 'main', 'suppress_prefixlen': 0}], 6: []}
+        self.policy_rules_fixture(rules, info)
+        self.assertEqual(sorted(rule['priority'] for rule in rules[4]), [9998, 9999, 10000, 10001])
     def test_shared_policy_rules_removed_with_last_endpoint_only(self):
         info = {'id': ID, 'net': 'net0', 'bridge': 'vx21', 'interface': 'bdX', 'cidr': '10.21.0.5/24', 'gw': '10.21.0.1'}
         other = [{'priority': 10000, 'src': '10.21.0.9', 'table': '100011'},
@@ -102,7 +112,7 @@ class EndpointsTests(unittest.TestCase):
         self.assertEqual([rule for rule in rules[4] if rule['table'] == '100010'], [])
         self.assertEqual([rule['priority'] for rule in rules[4] if rule['table'] in ('local', 'main')], [9998, 9999])
         self.assertEqual([rule for rule in rules[4] if rule['table'] == '100011'], other)
-        rules[4] = [{'priority': 9998, 'src': 'all', 'table': 'local'}, {'priority': 9999, 'src': 'all', 'table': 'main', 'suppress_prefixlength': 0}]
+        rules[4] = [{'priority': 9998, 'src': 'all', 'table': 'local'}, {'priority': 9999, 'src': 'all', 'table': 'main', 'suppress_prefixlen': 0}]
         self.policy_rules_fixture(rules, info)
         self.policy_rules_fixture(rules, info, remove=True)
         self.assertEqual(rules[4], [])
