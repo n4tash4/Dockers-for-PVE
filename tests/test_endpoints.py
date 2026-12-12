@@ -31,7 +31,9 @@ class EndpointsTests(unittest.TestCase):
             if command[2:4] != ['rule', 'del'] and command[2:4] != ['rule', 'add']:
                 return None
             fields = dict(zip(command[4::2], command[5::2]))
-            selectors = {'priority': int(fields['priority']), 'table': fields.get('table')}
+            selectors = {'priority': int(fields['priority']), 'table': fields.get('table', fields.get('lookup'))}
+            if 'suppress_prefixlength' in fields:
+                selectors['suppress_prefixlength'] = int(fields['suppress_prefixlength'])
             if 'from' in fields:
                 selectors['src'] = fields['from']
             if 'fwmark' in fields:
@@ -55,6 +57,55 @@ class EndpointsTests(unittest.TestCase):
             endpoint_network.routing(info)
         self.assertEqual([rule for rule in rules[4] if rule['table'] == '100010'], other)
         self.assertEqual(len([rule for rule in rules[4] if rule['table'] == '100009']), 2)
+    def policy_rules_fixture(self, rules, info, **kwargs):
+        from dctlib import projects as w
+        from dctlib import endpoint_network
+        def ip_rule(command, **_):
+            if command[2:4] not in (['rule', 'del'], ['rule', 'add']):
+                return None
+            version = int(command[1][1:])
+            fields = dict(zip(command[4::2], command[5::2]))
+            selectors = {'priority': int(fields['priority']), 'table': fields.get('table', fields.get('lookup'))}
+            if 'suppress_prefixlength' in fields:
+                selectors['suppress_prefixlength'] = int(fields['suppress_prefixlength'])
+            if 'from' in fields:
+                selectors['src'] = fields['from']
+            if 'fwmark' in fields:
+                selectors['fwmark'] = fields['fwmark']
+            matches = [rule for rule in rules[version] if all(str(rule.get(key)) == str(value) for key, value in selectors.items())]
+            if command[3] == 'del':
+                rules[version].remove(matches[0])
+            else:
+                rules[version].append(dict(selectors, src=selectors.get('src', 'all')))
+        with patch.object(endpoint_network, 'route_table', return_value=100010), \
+                patch.object(w, 'bridge_addresses', return_value=([], [])), \
+                patch.object(Path, 'is_dir', return_value=True), \
+                patch.object(w, 'capture', side_effect=lambda command: json.dumps(rules[int(command[1][1:])])), \
+                patch.object(w, 'run', side_effect=ip_rule):
+            endpoint_network.routing(info, **kwargs)
+    def test_policy_rules_precede_endpoint_rules_and_are_shared(self):
+        info = {'id': ID, 'net': 'net0', 'bridge': 'vx21', 'interface': 'bdX', 'cidr': '10.21.0.5/24', 'gw': '10.21.0.1'}
+        rules = {4: [], 6: []}
+        self.policy_rules_fixture(rules, info)
+        self.policy_rules_fixture(rules, info)
+        got = sorted((rule['priority'], rule['table'], rule.get('suppress_prefixlength'), rule.get('src'), rule.get('fwmark')) for rule in rules[4])
+        self.assertEqual(got, [(9998, 'local', None, 'all', None), (9999, 'main', 0, 'all', None),
+                               (10000, '100010', None, '10.21.0.5', None), (10001, '100010', None, 'all', '100010')])
+        self.assertEqual(rules[6], [])
+    def test_shared_policy_rules_removed_with_last_endpoint_only(self):
+        info = {'id': ID, 'net': 'net0', 'bridge': 'vx21', 'interface': 'bdX', 'cidr': '10.21.0.5/24', 'gw': '10.21.0.1'}
+        other = [{'priority': 10000, 'src': '10.21.0.9', 'table': '100011'},
+                 {'priority': 10001, 'src': 'all', 'fwmark': '100011', 'table': '100011'}]
+        rules = {4: copy.deepcopy(other), 6: []}
+        self.policy_rules_fixture(rules, info)
+        self.policy_rules_fixture(rules, info, remove=True)
+        self.assertEqual([rule for rule in rules[4] if rule['table'] == '100010'], [])
+        self.assertEqual([rule['priority'] for rule in rules[4] if rule['table'] in ('local', 'main')], [9998, 9999])
+        self.assertEqual([rule for rule in rules[4] if rule['table'] == '100011'], other)
+        rules[4] = [{'priority': 9998, 'src': 'all', 'table': 'local'}, {'priority': 9999, 'src': 'all', 'table': 'main', 'suppress_prefixlength': 0}]
+        self.policy_rules_fixture(rules, info)
+        self.policy_rules_fixture(rules, info, remove=True)
+        self.assertEqual(rules[4], [])
     def test_extra_interface_route_in_main_table(self):
         from dctlib import projects as w
         from dctlib import endpoint_network
