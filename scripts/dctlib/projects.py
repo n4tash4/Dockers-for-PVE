@@ -611,7 +611,18 @@ def check_protected_layout(info, before, after):
         check_protection(info, "can't update DCT services or disks")
 
 
+def wait_for_daemon(attempts=60, interval=1.0):
+    # The rootless daemon runs in the user manager and may start after the boot-time timers and HA.
+    if not node_runtime.load().rootless:
+        return
+    for attempt in range(attempts):
+        if run(['docker', 'version', '--format', '{{.Server.Version}}'], capture_output=True, check=False).returncode == 0:
+            return
+        if attempt + 1 < attempts:
+            time.sleep(interval)
+    raise ValueError('Rootless Docker daemon did not become ready')
 def refresh(node):
+    wait_for_daemon()
     def update_status(info):
         try:
             write_json(METADATA / (info['id'] + '.json'), info)
@@ -706,6 +717,8 @@ def refresh(node):
 
 
 def action(identifier, node, operation, timeout=60, destroy_data=False):
+    if operation in ('start', 'restart', 'reboot'):
+        wait_for_daemon()
     with locked(identifier):
         recover_network_transaction(identifier, node)
         info = detail(identifier, node)
