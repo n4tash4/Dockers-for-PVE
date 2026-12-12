@@ -165,6 +165,23 @@ def host_lacks_subnet(info):
     if info.get('tag') or not info.get('gw'):
         return False
     return not w.bridge_addresses(info['bridge'], require_subnet=False)[1]
+SHARED_RULES = (
+    (9998, ['lookup', 'local'], {'table': 'local'}),
+    (9999, ['lookup', 'main', 'suppress_prefixlength', '0'], {'table': 'main', 'suppress_prefixlength': 0}),
+)
+def shared_rules(version, present):
+    # Endpoint tables hold only a default route. These rules send everything the host reaches by a non-default route (own
+    # addresses, rootless link, underlay and VTEP routes) through the normal tables before any endpoint rule can capture it.
+    from . import projects as w
+    rules = json.loads(w.capture(['ip', '-' + str(version), '-j', 'rule', 'show']))
+    if not present and any(rule.get('priority') in (10000, 10001) for rule in rules):
+        return
+    for priority, selector, match in SHARED_RULES:
+        exists = any(rule.get('priority') == priority and all(rule.get(key) == value for key, value in match.items()) for rule in rules)
+        if present and not exists:
+            w.run(['ip', '-' + str(version), 'rule', 'add', 'priority', str(priority)] + selector)
+        elif exists and not present:
+            w.run(['ip', '-' + str(version), 'rule', 'del', 'priority', str(priority)] + selector, check=False, capture_output=True)
 def routing(info, remove=False):
     from . import projects as w
     table = str(route_table(info))
@@ -183,8 +200,10 @@ def routing(info, remove=False):
                 w.run(['ip', '-' + str(version), 'rule', 'del', 'priority', str(rule['priority']), 'table', table])
         w.run(['ip', '-' + str(version), 'route', 'flush', 'table', table], check=False, capture_output=True)
         if remove or not info.get(key) or not info.get(gateway):
+            shared_rules(version, False)
             continue
         address = ipaddress.ip_interface(info[key])
+        shared_rules(version, True)
         w.run(['ip', '-' + str(version), 'route', 'replace', str(address.network), 'dev', info['interface'], 'src', str(address.ip), 'table', table])
         w.run(['ip', '-' + str(version), 'route', 'replace', 'default', 'via', info[gateway], 'dev', info['interface'], 'table', table])
         w.run(['ip', '-' + str(version), 'rule', 'add', 'priority', '10000', 'from', str(address.ip), 'table', table])
