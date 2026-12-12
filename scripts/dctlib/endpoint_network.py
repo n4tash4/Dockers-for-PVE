@@ -167,7 +167,7 @@ def host_lacks_subnet(info):
     return not w.bridge_addresses(info['bridge'], require_subnet=False)[1]
 SHARED_RULES = (
     (9998, ['lookup', 'local'], {'table': 'local'}),
-    (9999, ['lookup', 'main', 'suppress_prefixlength', '0'], {'table': 'main', 'suppress_prefixlength': 0}),
+    (9999, ['lookup', 'main', 'suppress_prefixlength', '0'], {'table': 'main', 'suppress_prefixlen': 0}),
 )
 def shared_rules(version, present):
     # Endpoint tables hold only a default route. These rules send everything the host reaches by a non-default route (own
