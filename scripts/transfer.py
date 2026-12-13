@@ -138,7 +138,7 @@ def prepare(token, identifier, source, storage):
             path.unlink()
         state.restore_state(folder / 'state', identifier, worker.current_node(),
                             {key: current[key] for key in ('name', 'bridge', 'address', 'cidr', 'ipv4mode', 'hwaddr', 'mtu', 'interfaces') if key in current}, storage, lock_fd=lock.fileno(), live_firewall=current.get('firewall', 0))
-        if current.get('container_restart'):
+        if state.read(folder / 'state' / 'manifest.json').get('restart_migration') is True:
             worker.run(worker.compose_base(worker.ROOT / identifier, identifier) + ['pull'], timeout=86400, capture_output=True)
         provisional = state.read(worker.METADATA / (identifier + '.json'))
         state.write(folder / 'ready.json', {'id': identifier, 'source': source, 'info': provisional})

@@ -50,6 +50,7 @@ class ReplicationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
                 patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1'}), \
+                patch.object(worker, 'detail', return_value={'id': ID}), \
                 patch.object(state, 'capture_state', side_effect=ValueError('external mount')), \
                 patch.object(replica, 'mount_volume') as mount:
             with self.assertRaisesRegex(ValueError, 'external mount'):
@@ -60,10 +61,32 @@ class ReplicationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
                 patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1'}), \
+                patch.object(worker, 'detail', return_value={'id': ID}), \
                 patch.object(state, 'capture_state', side_effect=ValueError('captured')) as capture:
             with self.assertRaisesRegex(ValueError, 'captured'):
                 replica.prepare(ID, 'pve', 1)
             self.assertTrue(capture.call_args.kwargs['restart_setting'])
+    def test_flagged_replication_runs_the_restart_preflight_before_capture(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1'}), \
+                patch.object(worker, 'detail', return_value={'id': ID, 'container_restart': 1}), \
+                patch.object(replica.transfer, 'check_restart_migration', side_effect=ValueError('anonymous volume')) as check, \
+                patch.object(state, 'capture_state') as capture:
+            with self.assertRaisesRegex(ValueError, 'anonymous volume'):
+                replica.prepare(ID, 'pve', 1)
+            check.assert_called_once_with(ID)
+            capture.assert_not_called()
+    def test_unflagged_replication_skips_the_restart_preflight(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1'}), \
+                patch.object(worker, 'detail', return_value={'id': ID}), \
+                patch.object(replica.transfer, 'check_restart_migration') as check, \
+                patch.object(state, 'capture_state', side_effect=ValueError('captured')):
+            with self.assertRaisesRegex(ValueError, 'captured'):
+                replica.prepare(ID, 'pve', 1)
+            check.assert_not_called()
     def prepare_with_volume_size(self, actual_mib):
         import subprocess
         with tempfile.TemporaryDirectory() as temporary:

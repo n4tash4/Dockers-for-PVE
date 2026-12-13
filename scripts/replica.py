@@ -61,6 +61,8 @@ def prepare(identifier, node, lock_fd=None):
             return prepare(identifier, node, lock.fileno())
     with state.operation(identifier, 'replication', lock_fd):
         volume = ensure(identifier, node, lock_fd)
+        if worker.detail(identifier, node).get('container_restart'):
+            transfer.check_restart_migration(identifier)
         with tempfile.TemporaryDirectory(prefix='replica-', dir=worker.ROOT.parent) as temporary:
             temporary = Path(temporary)
             state.capture_state(identifier, node, temporary / 'state', lock_fd=lock_fd, restart_setting=True)

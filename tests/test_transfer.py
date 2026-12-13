@@ -22,6 +22,7 @@ class TransferTests(unittest.TestCase):
                 current = {'id': ID, 'vmid': 100, 'node': 'source', 'name': 'app',
                            'migration': token, 'ha_enrolled': enrolled}
                 state.write(metadata / (ID + '.json'), current)
+                state.write(folder / 'state' / 'manifest.json', {'kind': 'dct-state'})
                 if marker:
                     state.write(root / ID / 'ha.json', {'managed': True})
                 order = []
@@ -164,6 +165,7 @@ class RestartMigrationTests(unittest.TestCase):
                 token = 'd' * 32
                 folder = root.parent / 'transfers' / token; folder.mkdir(parents=True)
                 state.write(metadata / (ID + '.json'), dict({'id': ID, 'vmid': 100, 'node': 'source', 'migration': token}, **({'container_restart': 1} if restart else {})))
+                state.write(folder / 'state' / 'manifest.json', dict({'kind': 'dct-state'}, **({'restart_migration': True} if restart else {})))
                 def restore(*args, **kwargs):
                     state.write(worker.METADATA / (ID + '.json'), {'id': ID, 'vmid': 100, 'node': 'target'})
                 def run(command, **kwargs):
