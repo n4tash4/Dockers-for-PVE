@@ -99,6 +99,14 @@ class CLITests(unittest.TestCase):
             self.assertEqual(call.kwargs['settings']['restart'],'always')
             self.assertEqual(call.kwargs['digest'],'new')
 
+    def test_container_restart_is_sent_as_a_config_change(self):
+        info={'digest':'before','services':[]}
+        with patch.object(cli,'api',return_value={'digest':'new'}) as api, patch.object(cli,'finish_task'):
+            cli.set_options('/guest',info,{'container-restart':1})
+            self.assertEqual(api.call_args.kwargs['container-restart'],1)
+            api.reset_mock()
+            cli.set_options('/guest',info,{'onboot':1})
+            self.assertNotIn('container-restart',api.call_args.kwargs)
     def test_multiservice_selection_is_validated_before_any_write(self):
         info={'digest':'before','services':[{'name':'web'},{'name':'cache'}]}
         with patch.object(cli,'api') as api:

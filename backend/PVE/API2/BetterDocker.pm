@@ -523,7 +523,7 @@ sub register_docker_method {
         push @keys, qw(cpus cpuunits) if $caps->{cpu};
         push @keys, qw(memory swap) if $caps->{memory};
         push @keys, qw(dns dns_search bridge ipv4mode cidr hwaddr mtu firewall) if $caps->{network};
-        push @keys, qw(pids restart protection description tags onboot startup user read_only cap_drop no_new_privileges apparmor) if $caps->{options};
+        push @keys, qw(pids restart protection description tags onboot container_restart startup user read_only cap_drop no_new_privileges apparmor) if $caps->{options};
         push @keys, 'hookscript' if $user eq 'root@pam';
         push @keys, 'disk' if $caps->{disk};
         local $ENV{BETTERDOCKER_CONFIG_KEYS} = $caps->{configure} ? '*' : join(',', @keys);

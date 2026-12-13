@@ -54,6 +54,7 @@
             "Unused": "Nieużywany",
             "Retained": "Zachowany",
             "Start at boot": "Uruchom przy starcie",
+            "Container restart migration": "Migracja przez restart kontenerów",
             "Start/Shutdown order": "Kolejność uruchamiania/zamykania",
 
             "Could not read file": "Nie można odczytać pliku",

@@ -52,6 +52,7 @@
             "Unused": "Unused",
             "Retained": "Retained",
             "Start at boot": "Start at boot",
+            "Container restart migration": "Container restart migration",
             "Start/Shutdown order": "Start/Shutdown order",
 
             "Could not read file": "Could not read file",

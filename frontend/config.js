@@ -27,13 +27,13 @@ Ext.define('PVE.betterdocker.Config', {
             if (key === 'Security policy') { return can('hardening') && !current?.ha?.managed && !current?.template && !current?.containers?.some(item => ['running', 'restarting', 'paused'].includes(item.state)); }
             if (key === 'Security') { return can('options') && !current?.ha?.managed && !current?.template; }
             if (key === 'Hookscript') { return can('hookscript'); }
-            if (current?.ha?.managed && !['Protection', 'Start at boot', 'Start/Shutdown order'].includes(key)) { return false; }
-            if (current?.template && !['Protection', 'Start at boot', 'Start/Shutdown order'].includes(key)) { return false; }
+            if (current?.ha?.managed && !['Protection', 'Start at boot', 'Container restart migration', 'Start/Shutdown order'].includes(key)) { return false; }
+            if (current?.template && !['Protection', 'Start at boot', 'Container restart migration', 'Start/Shutdown order'].includes(key)) { return false; }
             if (key === 'Container disk limit') { return can('disk') && !current?.protection && Boolean(current?.storage?.rootfs?.supported); }
             if (key === 'Project data disk') { return can('disk') && !current?.protection && !current?.containers?.some(item => ['running', 'restarting', 'paused'].includes(item.state)); }
             const scope = { Memory: 'memory', Swap: 'memory', 'CPU limit': 'cpu', 'CPU units': 'cpu',
                 'PID limit': 'options', 'DNS servers': 'network', 'Search domains': 'network',
-                'Restart policy': 'options', Protection: 'options', 'Start at boot': 'options', 'Start/Shutdown order': 'options' }[key];
+                'Restart policy': 'options', Protection: 'options', 'Start at boot': 'options', 'Container restart migration': 'options', 'Start/Shutdown order': 'options' }[key];
             if (scope) { return can(scope); }
             if (key) { return editable(); }
             return group === 'resources' ? ['cpu', 'memory', 'options', 'disk', 'configure'].some(can) : can(group === 'dns' ? 'network' : 'options');
@@ -125,7 +125,7 @@ Ext.define('PVE.betterdocker.Config', {
                     { key: 'Snapshots', value: Number.isFinite(current.storage?.usage?.snapshots) ? Proxmox.Utils.format_size(current.storage.usage.snapshots) : '' },
                 ]).concat((current.storage?.disks || []).map(disk => ({ key: 'Mount Point (' + disk.name + ')', value: disk.volid + ',mp=' + disk.target + ',backup=' + Number(disk.backup !== false) + (disk.read_only ? ',ro=1' : '') }))).concat(active.mounts.map((mount, index) => ({ key: 'Mount Point (' + index + ')', value: (mount.source || '') + ',mp=' + mount.target + (mount.read_only ? ',ro=1' : '') }))));
                 rows('dnsGrid', ['DNS servers', 'Search domains'].map(key => pendingRow(key, values, active.pending)));
-                rows('optionGrid', [{ key: 'Start at boot', value: Proxmox.Utils.format_boolean(current.onboot || 0) }, { key: 'Start/Shutdown order', value: current.startup || 'order=any' }, { key: 'Protection', value: Proxmox.Utils.format_boolean(current.protection) }, { key: 'Hookscript', value: current.hookscript || Proxmox.Utils.noneText }, pendingRow('Restart policy', values, active.pending), pendingRow('Security', values, active.pending), { key: 'Security policy', value: translate(current.security_policy === 'hardened' ? 'Hardened' : 'Standard') }, { key: 'Image', value: active.image }, ...(current.image_update?.recovery ? [{ key: 'Recovery snapshot', value: current.image_update.recovery }] : [])]);
+                rows('optionGrid', [{ key: 'Start at boot', value: Proxmox.Utils.format_boolean(current.onboot || 0) }, { key: 'Container restart migration', value: Proxmox.Utils.format_boolean(current.container_restart || 0) }, { key: 'Start/Shutdown order', value: current.startup || 'order=any' }, { key: 'Protection', value: Proxmox.Utils.format_boolean(current.protection) }, { key: 'Hookscript', value: current.hookscript || Proxmox.Utils.noneText }, pendingRow('Restart policy', values, active.pending), pendingRow('Security', values, active.pending), { key: 'Security policy', value: translate(current.security_policy === 'hardened' ? 'Hardened' : 'Standard') }, { key: 'Image', value: active.image }, ...(current.image_update?.recovery ? [{ key: 'Recovery snapshot', value: current.image_update.recovery }] : [])]);
                 ['resourceGrid', 'dnsGrid', 'optionGrid'].forEach(id => {
                     const grid = me.down('#' + id), button = me.down('#' + id + 'Revert');
                     const row = grid?.getSelectionModel().getSelection()[0];
@@ -289,13 +289,13 @@ Ext.define('PVE.betterdocker.Config', {
                     return Ext.create('PVE.window.StartupEdit', { url: url + '/config', method: 'PUT',
                         listeners: { destroy: reload } });
                 }
-                if (selectedKey === 'Protection' || selectedKey === 'Start at boot') {
-                    const name = selectedKey === 'Protection' ? 'protection' : 'onboot';
+                if (selectedKey === 'Protection' || selectedKey === 'Start at boot' || selectedKey === 'Container restart migration') {
+                    const name = { Protection: 'protection', 'Start at boot': 'onboot', 'Container restart migration': 'container-restart' }[selectedKey];
                     const digest = current.digest;
                     const win = Ext.create('Proxmox.window.Edit', {
                         subject: gettext(selectedKey), url: url + '/config', method: 'PUT',
                         items: [{ xtype: 'proxmoxcheckbox', name, uncheckedValue: 0, defaultValue: 0,
-                            fieldLabel: gettext('Enabled'), value: Boolean(current[name]) }],
+                            fieldLabel: gettext('Enabled'), value: Boolean(current[name.replace('-', '_')]) }],
                         submit: function () {
                             request({ url: url + '/config', method: 'PUT', waitMsgTarget: win,
                                 params: Object.assign({}, this.formPanel.getForm().getValues(), { digest }),

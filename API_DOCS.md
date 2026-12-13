@@ -22,7 +22,7 @@ Responses use PVE's `{"data": ...}` envelope. The table below uses `G=/nodes/<no
 | PUT | `/nodes/<node>/docker` | Preview the JSON-encoded `deployment` without creating a guest. Set `resources_only=1` to read service limits before choosing a network; network access is still checked on creation. |
 | GET / PUT | `G` | GET returns the `deployment` object (Compose, `.env`) and `digest`. PUT edits it: send JSON-encoded `deployment`, the `digest` and optional `restart=1`. Compose and `.env` are replaced and the services are recreated; volumes and writable layers are kept. Project name, bridge, IP, MAC and image tags of deployed services cannot change. The DCT must be stopped unless `restart=1`, which stops a running DCT, applies the edit and starts it again, including after a failed edit. HA-managed DCTs, templates and DCTs with an active operation are rejected. |
 | GET | `G/management` | Status, services, capabilities and configuration digest. |
-| GET / PUT | `G/config` | Notes, tags, protection, startup and hook configuration. |
+| GET / PUT | `G/config` | Notes, tags, protection, startup, hook and `container-restart` configuration. |
 | GET / PUT | `G/network` | Endpoint settings, pending changes and firewall flag. PUT `revert=1` with `digest` to discard pending network changes. |
 | GET / PUT | `G/pending` | Service effective/pending values. PUT `service`, comma-separated `revert` keys and `digest` to discard selected changes. |
 | GET / PUT | `G/security-policy` | Read policy and conversion incompatibilities. PUT `mode=standard` or `mode=hardened` with `digest`; requires node `Sys.Modify` and a stopped DCT. Conversion preserves writable files and volumes. |
@@ -132,6 +132,8 @@ GET `G/management` reports storage, capabilities and recovery hints. POST `G/rec
 ## Migration and deletion
 
 Running guests require `restart=1` for migration. Migration stops, transfers and restarts the services that were active; there is no live migration. Runtime modes must match, and destination storage must support the guest's disks and snapshot history. Resolve pending network changes first. HA uses native relocation.
+
+Set `container-restart=1` with PUT `G/config` to migrate that DCT by container restart. Migration then stops the containers, moves only the configuration and volumes, and recreates and starts the containers on the target after pulling images. Running guests still require `restart=1`. The setting is kept across migration, recovery and backup restore, and also applies to HA relocation and HA replicas, which then hold configuration and volumes only. The writable layer and process state are discarded; snapshot history still moves. Migration is rejected for guests with anonymous volumes or pinned images. If the image pull fails before the commit point, the source containers are restarted and ownership does not change. If the start fails after the commit point, the guest stays stopped on the target. Without the setting, migration keeps the container state exactly as before.
 
 Clone uses `newid` and a JSON-encoded destination `deployment`. Full clones are the default. `full=0` is available for LVM-thin templates and keeps the clone on source storage. Clone and restore use the destination endpoints; migration keeps the existing addresses and MACs.
 

@@ -30,6 +30,7 @@ my %config = (
     description => option('string', 'Description shown in the Summary screen.', maxLength => 8192),
     tags => option('string', 'Semicolon-separated guest tags.'),
     onboot => option('boolean', 'Start the DCT during system boot.'),
+    'container-restart' => option('boolean', 'Migrate by moving only the configuration and volumes; the containers are recreated and started on the target.'),
     protection => option('boolean', 'Protect the DCT against removal.'),
     startup => get_standard_option('pve-startup-order', { optional => 1 }),
     hookscript => option('string', 'Executable hook script on snippet storage.', format => 'pve-volume-id'),

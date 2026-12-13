@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 
-CONFIG_KEYS = ('description', 'tags', 'protection', 'onboot', 'startup', 'hookscript', 'delete')
+CONFIG_KEYS = ('description', 'tags', 'protection', 'onboot', 'container-restart', 'startup', 'hookscript', 'delete')
 RESOURCE_KEYS = {'cpulimit': 'cpus', 'cpuunits': 'cpuunits', 'memory': 'memory', 'swap': 'swap',
                  'pids': 'pids', 'nameserver': 'dns', 'searchdomain': 'dns_search', 'restart-policy': 'restart'}
 
@@ -275,7 +275,7 @@ def dispatch(command, params):
         return
     params = dict(params)
     for key in ('vmid', 'newid', 'memory', 'swap', 'cpuunits', 'pids', 'timeout',
-                'onboot', 'protection', 'restart', 'start', 'cluster', 'current', 'verbose', 'full', 'services', 'replicas', 'exempt'):
+                'onboot', 'container-restart', 'protection', 'restart', 'start', 'cluster', 'current', 'verbose', 'full', 'services', 'replicas', 'exempt'):
         if key in params:
             params[key] = int(params[key])
     if 'cpulimit' in params:

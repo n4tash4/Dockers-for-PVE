@@ -201,6 +201,7 @@ sub register_api {
             tags => { type => 'string', maxLength => 2048, optional => 1 },
             protection => { type => 'boolean', optional => 1 },
             onboot => { type => 'boolean', optional => 1 },
+            'container-restart' => { type => 'boolean', optional => 1, description => 'Migrate by recreating the containers on the target; only the configuration and volumes move.' },
             startup => { type => 'string', format => 'pve-startup-order', optional => 1 },
             hookscript => { type => 'string', format => 'pve-volume-id', optional => 1 },
             delete => { type => 'string', enum => ['startup', 'hookscript'], optional => 1 }, digest => $digest } },
@@ -216,6 +217,7 @@ sub register_api {
             my %changes = map { $_ => $p->{$_} } grep { defined($p->{$_}) } qw(description tags protection onboot startup hookscript);
             $changes{protection} = $p->{protection} ? 1 : 0 if defined($p->{protection});
             $changes{onboot} = $p->{onboot} ? 1 : 0 if defined($p->{onboot});
+            $changes{container_restart} = $p->{'container-restart'} ? 1 : 0 if defined($p->{'container-restart'});
             $changes{$p->{delete}} = '' if $p->{delete};
             if (exists($changes{hookscript})) {
                 raise_perm_exc('changing the hookscript is only allowed for root@pam')

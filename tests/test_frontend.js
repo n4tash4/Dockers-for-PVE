@@ -1214,7 +1214,13 @@ assert.equal(startupEditors[0].name, 'PVE.window.StartupEdit');
 assert(startupEditors[0].options.url.endsWith('/config'));
 lifecycleRows.listeners.itemdblclick(null, { get: () => 'Start at boot' });
 assert.equal(startupEditors[1].options.items[0].name, 'onboot');
-console.log('Native startup editor and Start at boot require Options privileges');
+lifecycleRows.listeners.itemdblclick(null, { get: () => 'Container restart migration' });
+assert.equal(startupEditors[2].options.items[0].name, 'container-restart');
+loadDigest(editorDigest, { configure: 0, options: 0, cpu: 1 });
+const beforeDeniedRestart = startupEditors.length;
+lifecycleRows.listeners.itemdblclick(null, { get: () => 'Container restart migration' });
+assert.equal(startupEditors.length, beforeDeniedRestart);
+console.log('Native startup editor, Start at boot and Container restart migration require Options privileges');
 
 for (const action of ['startall', 'stopall', 'migrateall', 'suspendall', 'start', 'shutdown', 'migrate', 'suspend', 'backup']) {
     let rendered, loaded, removed, initialRemoved;
