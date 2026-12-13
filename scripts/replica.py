@@ -63,7 +63,7 @@ def prepare(identifier, node, lock_fd=None):
         volume = ensure(identifier, node, lock_fd)
         with tempfile.TemporaryDirectory(prefix='replica-', dir=worker.ROOT.parent) as temporary:
             temporary = Path(temporary)
-            state.capture_state(identifier, node, temporary / 'state', lock_fd=lock_fd)
+            state.capture_state(identifier, node, temporary / 'state', lock_fd=lock_fd, restart_setting=True)
             state.pack_state(temporary / 'state', temporary / 'state.tar')
             tar_size = (temporary / 'state.tar').stat().st_size
             # The old and new state.tar coexist until the rename, and ext4 metadata

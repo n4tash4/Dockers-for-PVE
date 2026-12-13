@@ -62,7 +62,7 @@ def ssh_command(node):
 
 def remote(node, *args):
     try:
-        return worker.run(ssh_command(node) + [shlex.join([HELPER, *map(str, args)])], capture_output=True, timeout=86400 if args and args[0] in ('prepare', 'abort', 'resume') else 120).stdout
+        return worker.run(ssh_command(node) + [shlex.join([HELPER, *map(str, args)])], capture_output=True, timeout=86400 if args and args[0] in ('prepare', 'abort', 'resume', 'start') else 120).stdout
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or 'No error details from destination').strip().splitlines()[-1]
         raise ValueError(f'Destination {node}: {detail}') from error
@@ -138,6 +138,8 @@ def prepare(token, identifier, source, storage):
             path.unlink()
         state.restore_state(folder / 'state', identifier, worker.current_node(),
                             {key: current[key] for key in ('name', 'bridge', 'address', 'cidr', 'ipv4mode', 'hwaddr', 'mtu', 'interfaces') if key in current}, storage, lock_fd=lock.fileno(), live_firewall=current.get('firewall', 0))
+        if current.get('container_restart'):
+            worker.run(worker.compose_base(worker.ROOT / identifier, identifier) + ['pull'], timeout=86400, capture_output=True)
         provisional = state.read(worker.METADATA / (identifier + '.json'))
         state.write(folder / 'ready.json', {'id': identifier, 'source': source, 'info': provisional})
         history.restore(identifier, worker.current_node(), folder / 'state')
@@ -293,7 +295,9 @@ def recover(token):
             history.cleanup_exports(identifier, folder)
             remote(target, 'finish', token)
             resume = state.read(folder / 'target.json').get('resume', [])
-            if resume:
+            if resume and state.read(folder / 'target.json').get('restart'):
+                remote(target, 'start', identifier, state.read(folder / 'target.json').get('timeout', 180))
+            elif resume:
                 remote(target, 'resume', identifier, json.dumps(resume))
             shutil.rmtree(folder)
             return
@@ -397,10 +401,13 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
                 raise ValueError('Running DCT migration requires restart=1')
             if info.get('replication') and target not in info['replication'].get('targets', {}):
                 raise ValueError('Replicated DCT migration requires a successful replica on the destination')
+            config_only = bool(info.get('container_restart'))
+            if config_only:
+                check_restart_migration(identifier)
             worker.project_limits.preflight(identifier)
             token = uuid.uuid4().hex
-            spec = space.export_size(identifier, history=True)
-            space.claim(space.source_targets(identifier, directory(token), history=True), identifier)
+            spec = space.export_size(identifier, history=True, config_only=config_only)
+            space.claim(space.source_targets(identifier, directory(token), history=True, config_only=config_only), identifier)
             destination_space = peak.enter_context(destination_capacity(target, token, spec, storage))
             folder = directory(token); folder.mkdir(parents=True, mode=0o700)
             info.pop('deployment', None); info.pop('digest', None)
@@ -409,7 +416,7 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
             info['migration'] = token
             worker.write_json(worker.METADATA / (identifier+'.json'), info)
             state.write(folder / 'source.json', info)
-            state.write(folder / 'target.json', {'node': target, 'resume': active, 'timeout': timeout})
+            state.write(folder / 'target.json', dict({'node': target, 'resume': active, 'timeout': timeout}, **({'restart': True} if config_only else {})))
             records = worker.container_records(identifier)
             if records:
                 worker.run(['docker','update','--restart=no',*[c['id'] for c in records]],capture_output=True)
@@ -417,11 +424,12 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
         try:
             if active:
                 worker.action(identifier, node, 'shutdown', timeout)
-            state.capture_state(identifier, node, folder / 'state', lock_fd=lock.fileno())
+            state.capture_state(identifier, node, folder / 'state', lock_fd=lock.fileno(), config_only=config_only)
             history.capture(identifier, folder / 'state')
             state.pack_state(folder / 'state', folder / 'state.tar')
             spec['state_bytes'] = max(spec['state_bytes'], space.retention.tree_bytes(folder / 'state'), (folder / 'state.tar').stat().st_size)
-            spec['image_bytes'] = max(spec['image_bytes'], (folder / 'state/images.tar').stat().st_size)
+            if not config_only:
+                spec['image_bytes'] = max(spec['image_bytes'], (folder / 'state/images.tar').stat().st_size)
             destination_space.update(spec)
             with worker.locked(identifier):
                 worker.remove_network(info)
@@ -441,7 +449,9 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
                 with worker.locked(identifier):
                     clean_local(identifier, info)
             remote(target, 'finish', token)
-            if active:
+            if active and config_only:
+                remote(target, 'start', identifier, timeout)
+            elif active:
                 remote(target, 'resume', identifier, json.dumps(active))
             shutil.rmtree(folder)
         except BaseException:
@@ -463,6 +473,14 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
             raise
 
 
+def check_restart_migration(identifier):
+    for container in worker.snapshot_containers(identifier, allow_running=True):
+        name = container.get('Name', '').lstrip('/') or container['Id'][:12]
+        for mount in container.get('Mounts', []):
+            if mount['Type'] == 'volume' and re.fullmatch(r'[0-9a-f]{64}', mount.get('Name', '')):
+                raise ValueError(f'Container restart migration would lose anonymous volume {mount["Destination"]} of {name}; declare it as a named volume')
+    if (worker.ROOT / identifier / 'images.json').exists():
+        raise ValueError('Container restart migration cannot use pinned local images (images.json); the destination must pull its images')
 def resume_instances(identifier, instances):
     info = worker.detail(identifier, worker.current_node())
     worker.project_limits.preflight(identifier)
@@ -489,7 +507,7 @@ def main():
     if os.geteuid():
         raise SystemExit('Root required')
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('space-hold','receive','prepare','abort','finish','migrate','recover','runtime','check-runtime','resume'))
+    parser.add_argument('action', choices=('space-hold','receive','prepare','abort','finish','migrate','recover','runtime','check-runtime','resume','start'))
     parser.add_argument('values', nargs='*')
     args = parser.parse_args()
     if args.action == 'runtime': print(json.dumps(worker.node_runtime.load().identity()))
@@ -503,6 +521,10 @@ def main():
         identifier = worker.project_id(args.values[0])
         with worker.operation(identifier, 'start'), worker.locked(identifier):
             resume_instances(identifier, json.loads(args.values[1]))
+    elif args.action == 'start':
+        identifier = worker.project_id(args.values[0])
+        with worker.operation(identifier, 'start'):
+            worker.action(identifier, worker.current_node(), 'start', int(args.values[1]))
     elif args.action == 'finish':
         folder=directory(*args.values)
         if not folder.exists():

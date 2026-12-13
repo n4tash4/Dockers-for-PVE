@@ -77,7 +77,7 @@ def journal_path(identifier):
     return worker.ROOT / worker.project_id(identifier) / 'export-transaction.json'
 
 
-def owned_mounts(identifier, containers):
+def owned_mounts(identifier, containers, labels=False):
     sources = {}
     owned = {c['Id'] for c in containers}
     base = worker.ROOT / identifier
@@ -104,6 +104,8 @@ def owned_mounts(identifier, containers):
             if not path.is_dir() and not path.is_file():
                 raise ValueError('Backup mount source is not a regular file or directory')
             sources[str(path)] = {'source':str(path),'type':mount['Type'],'volume':mount.get('Name',''),'file':path.is_file()}
+            if labels and mount['Type'] == 'volume':
+                sources[str(path)]['labels'] = volume.get('Labels') or {}
     mounts = [m for source,m in sources.items() if not any(Path(source).is_relative_to(Path(other)) for other in sources if other != source)]
     settings = worker.storage_config(identifier)
     if settings:
@@ -204,7 +206,7 @@ def check_portable_networks(runtime):
 
 @bounded
 @temporary(capture_paths)
-def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_journal=False, digest=None, backup_mode=False, copy_operation=None, copy_storage=''):
+def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_journal=False, digest=None, backup_mode=False, copy_operation=None, copy_storage='', config_only=False, restart_setting=False):
     folder = Path(folder)
     with operation(identifier, 'backup', lock_fd), worker.locked(identifier):
         from dctlib.service_recreate import recover as recover_settings
@@ -212,6 +214,7 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
         info = worker.detail(identifier, node)
         if digest:
             worker.assert_configuration_digest(identifier, node, digest)
+        config_only = config_only or restart_setting and bool(info.get('container_restart'))
         worker.recover_network_transaction(identifier, node)
         worker.recover_storage_transaction(identifier)
         worker.recover_snapshot_transaction(identifier)
@@ -219,7 +222,7 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
         if folder.exists() or folder.resolve().is_relative_to((worker.ROOT / identifier).resolve()):
             raise ValueError('Export directory must be new and separate from the DCT')
         from dctlib import space
-        space.claim(space.source_targets(identifier, folder), identifier)
+        space.claim(space.source_targets(identifier, folder, config_only=config_only), identifier)
         folder.mkdir(parents=True, mode=0o700)
         containers = worker.snapshot_containers(identifier, allow_running=True, quiesced=paused)
         runtime = read(worker.ROOT / identifier / 'compose.runtime.json')
@@ -228,17 +231,18 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
         counts = {s: sum((c['Config'].get('Labels') or {}).get('com.docker.compose.service') == s for c in containers) for s in runtime['services']}
         if len(containers) != expected or any(counts[s] != value.get('deploy', {}).get('replicas', 1) for s, value in runtime['services'].items()):
             raise ValueError('Deploy all DCT instances before creating a backup or clone')
-        mounts = owned_mounts(identifier, containers)
+        mounts = owned_mounts(identifier, containers, labels=config_only)
         if backup_mode:
             from dctlib.disks import records, source
             excluded = {source(identifier, key) for key, disk in records(worker.storage_config(identifier)).items() if not disk.get('backup', True)}
             mounts = [mount for mount in mounts if not any(Path(mount['source']).is_relative_to(point) for point in excluded)]
         from dctlib.capacity import require_space
-        required = sum(max(0, row.get('SizeRootFs', 0)) for row in containers)
+        required = 0 if config_only else sum(max(0, row.get('SizeRootFs', 0)) for row in containers)
         required += sum(int(worker.capture(['du', '-sx', '-B1', mount['source']]).split()[0]) for mount in mounts)
         from dctlib.retention import check_transfer, preservation
         check_transfer([folder], required)
-        preservation(identifier, containers)
+        if not config_only:
+            preservation(identifier, containers)
         require_space(folder, required)
         network_names = sorted({n for c in containers for n in c.get('NetworkSettings', {}).get('Networks', {})})
         networks = json.loads(worker.capture(['docker', 'network', 'inspect', *network_names])) if network_names else []
@@ -282,7 +286,7 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                 mount['copy'] = 'data/' + str(index)
                 worker.node_runtime.copy_data(mount['source'], folder / mount['copy'], runner=worker.run, rate_kib=rate_kib)
                 worker.node_runtime.remap_tree(folder / mount['copy'], worker.node_runtime.load(), worker.node_runtime.Runtime())
-            for container in containers:
+            for container in containers if not config_only else []:
                 tag = 'betterdocker-export/' + identifier + ':' + uuid.uuid4().hex
                 state['tags'].append(tag)
                 write(path, state)
@@ -294,18 +298,22 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                     worker.run(['docker', 'unpause', cid], capture_output=True)
                 state['paused'] = []
             write(path, state)
-            from dctlib.images import saved_images
-            worker.run(['docker', 'image', 'save', '-o', str(folder / 'images.tar'), *state['tags'], *saved_images(worker.ROOT / identifier)], timeout=86400)
-            preservation(identifier)
-            os.chmod(folder / 'images.tar', 0o600)
+            if not config_only:
+                from dctlib.images import saved_images
+                worker.run(['docker', 'image', 'save', '-o', str(folder / 'images.tar'), *state['tags'], *saved_images(worker.ROOT / identifier)], timeout=86400)
+                preservation(identifier)
+                os.chmod(folder / 'images.tar', 0o600)
             write(folder / 'containers.json', containers)
             if worker.node_runtime.load().rootless:
                 for network in networks:
                     (network.get('Options') or {}).pop('com.docker.network.bridge.gateway_mode_ipv4', None)
             write(folder / 'networks.json', networks)
             selected = worker.node_runtime.load()
-            write(folder / 'manifest.json', {'version': 2 if selected.rootless else 1, 'runtime': selected.identity(), 'kind': 'dct-state', 'id': identifier,
-                  'vmid': int(info['vmid']), 'name': info['name'], 'created': int(time.time()), 'mounts': mounts})
+            manifest = {'version': 2 if selected.rootless else 1, 'runtime': selected.identity(), 'kind': 'dct-state', 'id': identifier,
+                  'vmid': int(info['vmid']), 'name': info['name'], 'created': int(time.time()), 'mounts': mounts}
+            if config_only:
+                manifest['restart_migration'] = True
+            write(folder / 'manifest.json', manifest)
             write(folder / 'checksums.json', worker.snapshot_digest(folder))
         finally:
             if keep_journal:
@@ -335,7 +343,12 @@ def check_state(folder):
     worker.project_id(manifest.get('id', ''))
     if worker.snapshot_digest(folder) != read(folder / 'checksums.json'):
         raise ValueError('DCT backup integrity check failed')
-    for name in ('manifest.json', 'checksums.json', 'containers.json', 'networks.json', 'images.tar',
+    config_only = manifest.get('restart_migration') is True
+    if 'restart_migration' in manifest and not config_only:
+        raise ValueError('Unsupported DCT backup format')
+    if config_only and ((folder / 'images.tar').exists() or (folder / 'images.tar').is_symlink()):
+        raise ValueError('DCT restart migration state cannot contain images')
+    for name in ('manifest.json', 'checksums.json', 'containers.json', 'networks.json', *(() if config_only else ('images.tar',)),
                  'configuration/request.json', 'configuration/compose.runtime.json', 'configuration/metadata.json'):
         path = folder / name
         if path.is_symlink() or not path.is_file():
@@ -353,10 +366,10 @@ def check_state(folder):
     for container in containers:
         if (container['Config'].get('Labels') or {}).get('betterdocker.id') != manifest['id']:
             raise ValueError('Container ownership in DCT backup is invalid')
-        if not re.fullmatch(r'sha256:[0-9a-f]{64}', container.get('SnapshotImage', '')) or not re.fullmatch(
-                'betterdocker-export/' + manifest['id'] + ':[0-9a-f]{32}', container.get('SnapshotTag', '')):
+        if not config_only and (not re.fullmatch(r'sha256:[0-9a-f]{64}', container.get('SnapshotImage', '')) or not re.fullmatch(
+                'betterdocker-export/' + manifest['id'] + ':[0-9a-f]{32}', container.get('SnapshotTag', ''))):
             raise ValueError('Invalid DCT backup image identity')
-    if not (folder / 'images.tar').is_file():
+    if not config_only and not (folder / 'images.tar').is_file():
         raise ValueError('DCT backup images are missing')
     for mount in manifest.get('mounts', []):
         if not re.fullmatch(r'data/[0-9]+', mount.get('copy', '')) or not ((folder / mount['copy']).is_file() if mount.get('file') else (folder / mount['copy']).is_dir()):
@@ -372,6 +385,12 @@ def check_state(folder):
                 raise ValueError('DCT backup refers to an external host path')
         elif not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', mount.get('volume', '')):
             raise ValueError('Invalid DCT backup volume name')
+        elif config_only:
+            labels = mount.get('labels')
+            if not mount['volume'].startswith('bd-' + manifest['id'] + '_') or not isinstance(labels, dict) or \
+                    any(not isinstance(k, str) or not isinstance(v, str) for k, v in labels.items()) or \
+                    labels.get('com.docker.compose.project') != 'bd-' + manifest['id']:
+                raise ValueError('Invalid DCT restart migration volume ownership')
     return manifest
 
 
@@ -499,6 +518,30 @@ def adapted_state(folder, identifier, address):
     return manifest, runtime, volumes, networks, source
 
 
+def adapted_config(folder, identifier, address):
+    manifest = check_state(folder)
+    if manifest['id'] != identifier:
+        raise ValueError('Container restart migration keeps the DCT identity')
+    runtime = read(Path(folder) / 'configuration' / 'compose.runtime.json')
+    volumes = {}
+    for container in read(Path(folder) / 'containers.json'):
+        if (container['Config'].get('Labels') or {}).get('betterdocker.id') != identifier:
+            raise ValueError('Container ownership in DCT backup is invalid')
+        for mount in container.get('Mounts', []):
+            if mount['Type'] == 'volume':
+                volumes[mount['Name']] = mount['Name']
+    base = worker.ROOT / identifier
+    def source(value):
+        path = Path(value)
+        if value in volumes:
+            return value
+        if path.is_absolute() and path.is_relative_to(base) and '..' not in path.parts:
+            return str(path)
+        raise ValueError('DCT backup contains an external mount source')
+    for service in runtime['services'].values():
+        for port in service.get('ports', []):
+            port['host_ip'] = address
+    return manifest, runtime, volumes, {}, source
 def restore_request(request, saved_info, overrides, identifier, source_id, vmid):
     """Select independent clone endpoints; migrations retain their existing identity."""
     import copy
@@ -614,7 +657,7 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
         request['firewall'] = live_firewall if live_firewall is not None else saved_info.get('firewall', request.get('firewall', 0))
         request = worker.validate(request)
         worker.network_preflight(request)
-        info = {key: saved_info[key] for key in ('tags', 'notes', 'onboot', 'startup', 'hookscript', 'firewall') if key in saved_info}
+        info = {key: saved_info[key] for key in ('tags', 'notes', 'onboot', 'startup', 'hookscript', 'firewall', 'container_restart') if key in saved_info}
         info['firewall'] = request.get('firewall', 0)
         if info.get('hookscript'):
             if not trusted_hook and os.environ.get('BETTERDOCKER_TASK_USER', 'root@pam') != 'root@pam':
@@ -651,7 +694,8 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
                 worker.write_json(project / worker.project_limits.DEFAULT_FILE, resource_defaults)
             worker.write_json(project / hardening.FILE, {'mode': policy})
             worker.ensure_address(info)
-            manifest, runtime, volume_names, network_names, remap_source = adapted_state(folder, identifier, info['address'])
+            config_only = manifest.get('restart_migration') is True
+            manifest, runtime, volume_names, network_names, remap_source = (adapted_config if config_only else adapted_state)(folder, identifier, info['address'])
             if 'interfaces' in info:
                 from dctlib.endpoints import bind_runtime
                 runtime = bind_runtime(runtime, info)
@@ -694,7 +738,12 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
                 worker.storage_unit(identifier, allocated)
             for old, name in volume_names.items():
                 state['volumes'].append(name); write(journal, state)
-                worker.docker_engine('POST', '/volumes/create', {'Name': name, 'Driver':'local', 'Labels':{'com.docker.compose.project':'bd-'+identifier}})
+                labels = {'com.docker.compose.project':'bd-'+identifier}
+                if config_only:
+                    labels = next((m['labels'] for m in manifest['mounts'] if m['type'] == 'volume' and m['volume'] == old), None)
+                    if labels is None:
+                        raise ValueError('DCT restart migration state is missing volume ' + old)
+                worker.docker_engine('POST', '/volumes/create', {'Name': name, 'Driver':'local', 'Labels': labels})
             for mount in manifest['mounts']:
                 if linked and mount['type'] == 'bind' and (Path(mount['source']).is_relative_to(worker.ROOT / manifest['id'] / 'storage-data') or
                         any(Path(mount['source']).is_relative_to(worker.ROOT / manifest['id'] / ('mount-' + key)) for key in records(disk))):
@@ -713,7 +762,7 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
                 from dctlib.transfer_io import bandwidth
                 worker.node_runtime.restore_data(folder / mount['copy'], target, file=bool(mount.get('file')), runner=worker.run,
                     rate_kib=bandwidth('restore', [storage or worker.storage_config(identifier).get('storage')]) // 1024)
-            for network in read(folder / 'networks.json'):
+            for network in [] if config_only else read(folder / 'networks.json'):
                 name = network_names[network['Name']]
                 body = {'Name':name, 'Driver':'bridge', 'Internal':network.get('Internal',False), 'Attachable':network.get('Attachable',False),
                         'EnableIPv6':network.get('EnableIPv6',False), 'Labels':remap_labels(network.get('Labels'), manifest['id'], identifier)}
@@ -725,14 +774,15 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
                     body['Options']['com.docker.network.bridge.host_binding_ipv4'] = info['address']
                 state['networks'].append(name); write(journal, state)
                 worker.docker_engine('POST', '/networks/create', body)
-            state['images'] = [{'tag': c['SnapshotTag'], 'id': c['SnapshotImage']} for c in containers]
-            write(journal, state)
-            result = worker.run(['docker', 'image', 'load', '-i', str(folder / 'images.tar')], timeout=86400, capture_output=True)
-            from dctlib.image_access import loaded
-            loaded(result, containers)
-            from dctlib.retention import imported_images
-            imported_images(containers)
-            for container in containers:
+            if not config_only:
+                state['images'] = [{'tag': c['SnapshotTag'], 'id': c['SnapshotImage']} for c in containers]
+                write(journal, state)
+                result = worker.run(['docker', 'image', 'load', '-i', str(folder / 'images.tar')], timeout=86400, capture_output=True)
+                from dctlib.image_access import loaded
+                loaded(result, containers)
+                from dctlib.retention import imported_images
+                imported_images(containers)
+            for container in [] if config_only else containers:
                 body = copy.deepcopy(container['Config'])
                 body['Image'] = container['SnapshotImage']
                 body['Labels'] = remap_labels(body.get('Labels'), manifest['id'], identifier)
@@ -787,7 +837,8 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
             write(project / 'request.json', request)
             write(project / 'compose.runtime.json', runtime)
             (project / 'compose.source.yaml').write_text(request['compose']); os.chmod(project / 'compose.source.yaml',0o600)
-            write(project / 'snapshot-restored.json', {'name':'backup','containers':state['containers'],'address':info['address']})
+            if not config_only:
+                write(project / 'snapshot-restored.json', {'name':'backup','containers':state['containers'],'address':info['address']})
             policies = worker.ROOT.parent / 'restart-paused'
             policies.mkdir(parents=True, exist_ok=True, mode=0o700)
             write(policies / (identifier + '.json'), {'paused': True})
@@ -798,7 +849,7 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
             (project / 'allocated-volume.json').unlink(missing_ok=True)
             state['phase']='committed'; write(journal,state)
             journal.unlink()
-            for container in containers:
+            for container in [] if config_only else containers:
                 worker.run(['docker','image','rm','--force',container['SnapshotTag']],check=False,capture_output=True)
             worker.refresh(node)
         except BaseException:

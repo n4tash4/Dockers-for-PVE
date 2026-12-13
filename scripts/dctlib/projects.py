@@ -257,7 +257,7 @@ def run(args, **kwargs):
             else:
                 break
         command = args[index] if index < len(args) else ''
-        if command in ('up', 'start', 'restart', 'run'):
+        if command in ('up', 'start', 'restart', 'run', 'pull'):
             for index, word in enumerate(args[:-1]):
                 if word in ('-f', '--file') and Path(args[index + 1]).name == 'compose.runtime.json':
                     project_limits.check_directory(Path(args[index + 1]).parent)
@@ -503,7 +503,7 @@ def detail(identifier, node):
         runtime = read_json(runtime_path)
         for service in runtime.get('services', {}).values():
             remember_environment(service.get('environment'))
-    return dict(info, deployment=deployment, digest=configuration_digest(directory, deployment, info.get('protection', False), info.get('tags', ''), {key: info[key] for key in ('onboot', 'startup', 'template', 'hookscript') if info.get(key)}))
+    return dict(info, deployment=deployment, digest=configuration_digest(directory, deployment, info.get('protection', False), info.get('tags', ''), {key: info[key] for key in ('onboot', 'startup', 'template', 'hookscript', 'container_restart') if info.get(key)}))
 
 
 def lifecycle_stop(identifier, node, timeout=180, force=1):
@@ -517,7 +517,7 @@ def lifecycle_stop(identifier, node, timeout=180, force=1):
 
 
 def project_config(identifier, node, changes, digest=None):
-    if not isinstance(changes, dict) or set(changes) - {'description', 'tags', 'protection', 'onboot', 'startup', 'hookscript'}:
+    if not isinstance(changes, dict) or set(changes) - {'description', 'tags', 'protection', 'onboot', 'startup', 'hookscript', 'container_restart'}:
         raise ValueError('Invalid project configuration')
     if 'description' in changes and (not isinstance(changes['description'], str) or len(changes['description']) > 8192):
         raise ValueError('Notes cannot exceed 8192 characters')
@@ -542,6 +542,10 @@ def project_config(identifier, node, changes, digest=None):
     if 'startup' in changes:
         parsed = parse_startup(changes['startup'])
         changes = dict(changes, startup=','.join(f'{key}={parsed[key]}' for key in ('order', 'up', 'down') if key in parsed))
+    if 'container_restart' in changes:
+        if changes['container_restart'] not in (0, 1):
+            raise ValueError('Container restart migration must be 0 or 1')
+        changes = dict(changes, container_restart=int(changes['container_restart']))
     if 'protection' in changes:
         if changes['protection'] not in (0, 1):
             raise ValueError('Protection must be 0 or 1')

@@ -218,13 +218,13 @@ def measured_mounts(mounts):
     return sum(number(int(w.capture(['du', '-sx', '-B1', entry['source']]).split()[0])) for entry in mounts)
 
 
-def export_size(identifier, history=False):
+def export_size(identifier, history=False, config_only=False):
     from . import projects as w
     import guest_state
     rows = w.snapshot_containers(identifier, allow_running=True)
-    image = sum(number(row.get('SizeRootFs')) for row in rows)
+    image = 0 if config_only else sum(number(row.get('SizeRootFs')) for row in rows)
     from .images import saved_images
-    extra = sorted(set(saved_images(w.ROOT / identifier)) - {row.get('Image') for row in rows})
+    extra = [] if config_only else sorted(set(saved_images(w.ROOT / identifier)) - {row.get('Image') for row in rows})
     if extra:
         image += sum(number(row['Size']) for row in json.loads(w.capture(['docker', 'image', 'inspect', *extra])))
     data = measured_mounts(guest_state.owned_mounts(identifier, rows))
@@ -245,8 +245,8 @@ def disks(identifier):
             for key, disk in dict(records(root), root=root).items() if disk.get('size_mib')}
 
 
-def source_targets(identifier, folder, history=False):
-    spec = export_size(identifier, history)
+def source_targets(identifier, folder, history=False, config_only=False):
+    spec = export_size(identifier, history, config_only)
     return [filesystem(folder, spec['state_bytes'] * 2), filesystem(docker_root(), spec['image_bytes'])]
 
 
@@ -292,8 +292,8 @@ def restore(identifier, folder, sid='', existing=False):
     rows = read_json(folder / 'containers.json')
     images = sum(number(row.get('SizeRootFs')) for row in rows)
     archive = folder / 'images.tar'
-    if not archive.is_file(): raise ValueError('Cannot measure saved images before restore')
-    images = max(images, archive.stat().st_size)
+    if archive.is_file(): images = max(images, archive.stat().st_size)
+    elif not read_json(folder / 'manifest.json').get('restart_migration'): raise ValueError('Cannot measure saved images before restore')
     targets = [filesystem(docker_root(), images * 2), filesystem(w.ROOT, retention.tree_bytes(folder) + 1024 * 1024)]
     saved = folder / 'configuration/storage.json'
     if saved.exists() and not existing:

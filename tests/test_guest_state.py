@@ -1,9 +1,11 @@
 """Portable state must preserve owned data and reject archives that escape it."""
 import importlib.util
+import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -43,6 +45,19 @@ def fixture(folder):
 
 def seal(folder):
     state.write(folder / 'checksums.json', worker.snapshot_digest(folder))
+def config_fixture(folder):
+    fixture(folder)
+    (folder / 'images.tar').unlink()
+    containers = state.read(folder / 'containers.json')
+    for container in containers:
+        container.pop('SnapshotImage'); container.pop('SnapshotTag')
+        container['HostConfig'] = {}
+    state.write(folder / 'containers.json', containers)
+    (folder / 'data/0').mkdir()
+    labels = {'com.docker.compose.project': 'bd-' + ID, 'com.docker.compose.volume': 'data'}
+    state.write(folder / 'manifest.json', {'version': 1, 'kind': 'dct-state', 'id': ID, 'vmid': 100, 'restart_migration': True,
+        'mounts': [{'source': '/var/lib/docker/volumes/x', 'type': 'volume', 'volume': 'bd-' + ID + '_data', 'labels': labels, 'copy': 'data/0'}]})
+    seal(folder)
 
 
 class PortableStateTests(unittest.TestCase):
@@ -211,5 +226,166 @@ class PortableStateTests(unittest.TestCase):
             cleanup.assert_not_called()
 
 
+    def test_restart_migration_state_has_no_images_and_rejects_mixed_formats(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / 'config'
+            config_fixture(folder)
+            self.assertTrue(state.check_state(folder)['restart_migration'])
+            (folder / 'images.tar').write_bytes(b'image layers'); seal(folder)
+            with self.assertRaisesRegex(ValueError, 'cannot contain images'):
+                state.check_state(folder)
+            (folder / 'images.tar').unlink()
+            manifest = state.read(folder / 'manifest.json')
+            for mount in ({'volume': 'bd-' + NEW_ID + '_data'}, {'labels': {'com.docker.compose.project': 'bd-' + NEW_ID}}):
+                state.write(folder / 'manifest.json', dict(manifest, mounts=[dict(manifest['mounts'][0], **mount)])); seal(folder)
+                with self.assertRaisesRegex(ValueError, 'volume ownership'):
+                    state.check_state(folder)
+            normal = Path(temporary) / 'normal'
+            fixture(normal)
+            state.check_state(normal)
+            (normal / 'images.tar').unlink(); seal(normal)
+            with self.assertRaisesRegex(ValueError, 'configuration file'):
+                state.check_state(normal)
+            fixture(Path(temporary) / 'flag')
+            manifest = state.read(Path(temporary) / 'flag/manifest.json')
+            state.write(Path(temporary) / 'flag/manifest.json', dict(manifest, restart_migration=1)); seal(Path(temporary) / 'flag')
+            with self.assertRaisesRegex(ValueError, 'Unsupported'):
+                state.check_state(Path(temporary) / 'flag')
+    def test_restart_migration_keeps_volume_names_and_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / 'state'
+            config_fixture(folder)
+            manifest, runtime, volumes, networks, remap = state.adapted_config(folder, ID, '192.0.2.51')
+            self.assertEqual(volumes, {'bd-' + ID + '_data': 'bd-' + ID + '_data'})
+            self.assertEqual(networks, {})
+            self.assertEqual(runtime['name'], 'bd-' + ID)
+            self.assertEqual(runtime['volumes']['data']['name'], 'bd-' + ID + '_data')
+            self.assertEqual(runtime['services']['app']['ports'][0]['host_ip'], '192.0.2.51')
+            self.assertEqual(remap(str(worker.ROOT / ID / 'data')), str(worker.ROOT / ID / 'data'))
+            with self.assertRaisesRegex(ValueError, 'external mount'):
+                remap('/etc')
+            with self.assertRaisesRegex(ValueError, 'keeps the DCT identity'):
+                state.adapted_config(folder, NEW_ID, '192.0.2.51')
+    def test_restart_migration_restore_creates_only_volumes_and_data(self):
+        from dctlib import hardening, space, authorization, transfer_io
+        import service_security
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / 'state'
+            config_fixture(folder)
+            root, metadata = Path(temporary) / 'projects', Path(temporary) / 'metadata'
+            root.mkdir(); metadata.mkdir()
+            target = Path(temporary).resolve() / 'volume'; target.mkdir()
+            limits = worker.project_limits
+            engine_calls = []
+            def engine(method, path, body):
+                engine_calls.append((path, body)); return {'Id': 'new'}
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(worker, 'ROOT', root))
+                stack.enter_context(patch.object(worker, 'METADATA', metadata))
+                stack.enter_context(patch.object(hardening, 'mode', return_value='standard'))
+                stack.enter_context(patch.object(hardening, 'preserved', side_effect=lambda r, *a, **k: r))
+                stack.enter_context(patch('dctlib.retention.saved_images'))
+                stack.enter_context(patch('dctlib.retention.container_logs'))
+                stack.enter_context(patch.object(limits, 'import_policy', return_value=({}, None)))
+                stack.enter_context(patch.object(limits, 'check_directory'))
+                stack.enter_context(patch.object(limits, 'check_containers'))
+                stack.enter_context(patch.object(limits, 'load'))
+                stack.enter_context(patch.object(service_security, 'check'))
+                stack.enter_context(patch.object(state, 'check_portable_networks'))
+                stack.enter_context(patch.object(worker, 'trusted_management', return_value=True))
+                stack.enter_context(patch.object(worker, 'current_node', return_value='pve'))
+                stack.enter_context(patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()))
+                stack.enter_context(patch.object(worker, 'locked', side_effect=lambda *a: contextlib.nullcontext()))
+                stack.enter_context(patch.object(space, 'restore'))
+                stack.enter_context(patch.object(worker, 'reserved_ids', return_value={100: {'id': ID, 'node': 'pve'}}))
+                stack.enter_context(patch.object(state, 'restore_request', return_value={'name': 'app', 'compose': ''}))
+                stack.enter_context(patch.object(worker, 'validate', return_value={'name': 'app', 'bridge': 'vmbr0', 'address': '192.0.2.51', 'cidr': '', 'ipv4mode': 'static', 'mtu': 1500, 'hwaddr': ''}))
+                stack.enter_context(patch.object(worker, 'network_preflight'))
+                stack.enter_context(patch.object(authorization, 'remember_owner'))
+                stack.enter_context(patch.object(worker.node_runtime, 'read_access'))
+                stack.enter_context(patch.object(worker.node_runtime, 'data_directory'))
+                restore_data = stack.enter_context(patch.object(worker.node_runtime, 'restore_data'))
+                stack.enter_context(patch.object(worker, 'ensure_address'))
+                stack.enter_context(patch.object(worker, 'docker_engine', side_effect=engine))
+                stack.enter_context(patch.object(worker, 'capture', return_value=json.dumps([{'Mountpoint': str(target)}])))
+                stack.enter_context(patch.object(worker, 'storage_config', return_value={}))
+                stack.enter_context(patch.object(transfer_io, 'bandwidth', return_value=0))
+                run = stack.enter_context(patch.object(worker, 'run'))
+                stack.enter_context(patch.object(worker, 'refresh'))
+                cleanup = stack.enter_context(patch.object(state, 'cleanup_import'))
+                state.restore_state(folder, ID, 'pve', {}, live_firewall=0)
+            cleanup.assert_not_called()
+            self.assertEqual(engine_calls, [('/volumes/create', {'Name': 'bd-' + ID + '_data', 'Driver': 'local',
+                'Labels': {'com.docker.compose.project': 'bd-' + ID, 'com.docker.compose.volume': 'data'}})])
+            restore_data.assert_called_once()
+            self.assertFalse(any('image' in call.args[0] for call in run.call_args_list))
+            self.assertFalse((root / ID / 'snapshot-restored.json').exists())
+            self.assertEqual(state.read(metadata / (ID + '.json'))['status'], 'stopped')
+            self.assertFalse((root.parent / 'imports' / (ID + '.json')).exists())
+    def test_restart_capture_ships_data_without_images(self):
+        for kwargs, setting in (({'config_only': True}, 0), ({'restart_setting': True}, 1)):
+            with self.subTest(**kwargs), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / 'projects'; (root / ID).mkdir(parents=True)
+                for name in ('request.json', 'compose.runtime.json'):
+                    state.write(root / ID / name, {'name': 'bd-' + ID, 'services': {'app': {'image': 'nginx'}}})
+                source = Path(temporary) / 'volume'; source.mkdir(); (source / 'marker').write_text('kept')
+                container = {'Id': '1' * 64, 'State': {'Status': 'exited'}, 'HostConfig': {}, 'NetworkSettings': {'Networks': {}},
+                             'Config': {'Labels': {'betterdocker.id': ID, 'com.docker.compose.service': 'app'}}, 'Mounts': []}
+                mounts = [{'source': str(source), 'type': 'volume', 'volume': 'bd-' + ID + '_data', 'file': False, 'labels': {'com.docker.compose.project': 'bd-' + ID, 'com.docker.compose.volume': 'data'}}]
+                runtime = worker.node_runtime.Runtime()
+                def copy_data(src, dst, **kwargs):
+                    shutil.copytree(src, dst)
+                from dctlib import space, retention
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(worker, 'ROOT', root))
+                    stack.enter_context(patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()))
+                    stack.enter_context(patch.object(worker, 'locked', side_effect=lambda *a: contextlib.nullcontext()))
+                    stack.enter_context(patch('dctlib.service_recreate.recover'))
+                    stack.enter_context(patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100, 'name': 'app', 'container_restart': setting}))
+                    stack.enter_context(patch.object(worker, 'recover_network_transaction'))
+                    stack.enter_context(patch.object(worker, 'recover_storage_transaction'))
+                    stack.enter_context(patch.object(worker, 'recover_snapshot_transaction'))
+                    stack.enter_context(patch.object(worker, 'recover_guest_hook'))
+                    targets = stack.enter_context(patch.object(space, 'source_targets'))
+                    stack.enter_context(patch.object(space, 'claim'))
+                    stack.enter_context(patch.object(worker, 'snapshot_containers', return_value=[container]))
+                    owned = stack.enter_context(patch.object(state, 'owned_mounts', return_value=mounts))
+                    stack.enter_context(patch.object(worker, 'capture', return_value='0 x'))
+                    stack.enter_context(patch('dctlib.capacity.require_space'))
+                    stack.enter_context(patch.object(retention, 'check_transfer'))
+                    preservation = stack.enter_context(patch.object(retention, 'preservation'))
+                    stack.enter_context(patch('dctlib.capacity.preserve_quota'))
+                    stack.enter_context(patch.object(worker, 'storage_config', return_value={}))
+                    stack.enter_context(patch.object(worker.node_runtime, 'copy_data', side_effect=copy_data))
+                    stack.enter_context(patch.object(worker.node_runtime, 'remap_tree'))
+                    stack.enter_context(patch.object(worker.node_runtime, 'load', return_value=runtime))
+                    run = stack.enter_context(patch.object(worker, 'run'))
+                    stack.enter_context(patch.object(state, 'cleanup_capture'))
+                    manifest = state.capture_state(ID, 'pve', Path(temporary) / 'export', **kwargs)
+                folder = Path(temporary) / 'export'
+                self.assertTrue(manifest['restart_migration'])
+                self.assertEqual(owned.call_args.kwargs, {'labels': True})
+                self.assertEqual(targets.call_args.kwargs, {'config_only': True})
+                self.assertFalse((folder / 'images.tar').exists())
+                self.assertEqual((folder / 'data/0/marker').read_text(), 'kept')
+                self.assertEqual(manifest['mounts'][0]['labels'], mounts[0]['labels'])
+                self.assertNotIn('SnapshotImage', state.read(folder / 'containers.json')[0])
+                run.assert_not_called(); preservation.assert_not_called()
+                self.assertEqual(state.check_state(folder)['id'], ID)
+    def test_owned_mount_labels_are_recorded_only_on_request(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'volume'; source.mkdir()
+            name = 'bd-' + ID + '_data'
+            container = {'Id': 'mine', 'Mounts': [{'Type': 'volume', 'Source': str(source), 'Name': name}]}
+            volume = {'Driver': 'local', 'Options': None, 'Labels': {'com.docker.compose.project': 'bd-' + ID, 'com.docker.compose.volume': 'data'}, 'Mountpoint': str(source)}
+            def capture(command):
+                if command[1:3] == ['volume', 'inspect']:
+                    return json.dumps([volume])
+                if command[1] == 'ps':
+                    return 'mine'
+                return '{"filesystems": []}'
+            with patch.object(worker, 'capture', side_effect=capture), patch.object(worker, 'storage_config', return_value=None), patch.object(worker.node_runtime, 'check_volume_path'):
+                self.assertNotIn('labels', state.owned_mounts(ID, [container])[0])
+                self.assertEqual(state.owned_mounts(ID, [container], labels=True)[0]['labels'], volume['Labels'])
 if __name__ == '__main__':
     unittest.main()

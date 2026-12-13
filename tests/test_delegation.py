@@ -86,6 +86,15 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual((self.directory / 'notes.txt').read_text(), 'old notes')
         self.assertEqual((self.metadata / (ID + '.json')).read_text(), original)
 
+    def test_container_restart_setting_is_validated_and_changes_the_digest(self):
+        before = worker.detail(ID, 'pve')['digest']
+        with self.assertRaisesRegex(ValueError, 'Container restart migration must be 0 or 1'):
+            worker.project_config(ID, 'pve', {'container_restart': 2})
+        worker.project_config(ID, 'pve', {'container_restart': True}, before)
+        self.assertEqual(worker.detail(ID, 'pve')['container_restart'], 1)
+        self.assertNotEqual(worker.detail(ID, 'pve')['digest'], before)
+        worker.project_config(ID, 'pve', {'container_restart': 0})
+        self.assertEqual(worker.detail(ID, 'pve')['digest'], before)
     def test_metadata_write_failure_restores_notes(self):
         worker.project_config(ID, 'pve', {'description': 'old notes'})
         with patch.object(worker, 'write_json', side_effect=OSError('metadata unavailable')):

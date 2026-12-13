@@ -56,6 +56,14 @@ class ReplicationTests(unittest.TestCase):
                 replica.prepare(ID, 'pve', 1)
             mount.assert_not_called()
 
+    def test_replication_capture_follows_the_container_restart_setting(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1'}), \
+                patch.object(state, 'capture_state', side_effect=ValueError('captured')) as capture:
+            with self.assertRaisesRegex(ValueError, 'captured'):
+                replica.prepare(ID, 'pve', 1)
+            self.assertTrue(capture.call_args.kwargs['restart_setting'])
     def prepare_with_volume_size(self, actual_mib):
         import subprocess
         with tempfile.TemporaryDirectory() as temporary:
