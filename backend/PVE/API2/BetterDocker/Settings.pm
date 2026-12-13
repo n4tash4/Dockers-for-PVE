@@ -62,18 +62,21 @@ sub register_api {
     });
     PVE::API2::BetterDocker::register_docker_method({
         name => 'image_apply', path => '{id}/images', method => 'POST', protected => 1, proxyto => 'node',
-        description => 'Update stopped services to previewed images after creating a named recovery snapshot.',
+        description => 'Update stopped services to previewed images after creating a named recovery snapshot. A DCT with container-restart pulls its images and recreates the changed services without a preview, token or recovery snapshot.',
         parameters => { additionalProperties => 0, properties => { node => $node, id => $id, digest => $digest,
-            token => { type => 'string', pattern => '^[0-9a-f]{32}$' },
-            recovery => { type => 'string', maxLength => 40 } } },
+            token => { type => 'string', pattern => '^[0-9a-f]{32}$', optional => 1 },
+            recovery => { type => 'string', maxLength => 40, optional => 1 } } },
         returns => { type => 'string' },
         code => sub {
             my ($p) = @_;
             PVE::API2::BetterDocker::check_digest($p);
             raise_perm_exc('VM.Snapshot') unless PVE::API2::BetterDocker::capabilities($p->{id}, $p->{node})->{snapshot};
+            my $restart = decode_json(PVE::API2::BetterDocker::output(['detail', $p->{id}, $p->{node}]))->{container_restart};
+            die "Missing property 'token'\n" unless $restart || defined($p->{token});
+            die "Missing property 'recovery'\n" unless $restart || defined($p->{recovery});
             my $rpc = PVE::RPCEnvironment::get();
             return $rpc->fork_worker('betterdockerimageupdate', PVE::API2::BetterDocker::task_id($p->{id}, $p->{node}), $rpc->get_user(), sub {
-                PVE::Tools::run_command([$helper, 'image-apply', $p->{id}, $p->{node}, $p->{token}, $p->{recovery}, $p->{digest} // '']);
+                PVE::Tools::run_command([$helper, 'image-apply', $p->{id}, $p->{node}, $p->{token} // '', $p->{recovery} // '', $p->{digest} // '']);
             });
         },
     });

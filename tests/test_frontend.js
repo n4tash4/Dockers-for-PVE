@@ -1892,6 +1892,21 @@ imageEditor.initComponent();
 assert.equal(imageButtonState.disabled, true);
 assert.deepEqual(imageFormEvents, ['dirtychange', 'validitychange']);
 console.log('Image update editor satisfies native Edit URL and submission contracts');
+const restartRequests = [], restartApi = context.Proxmox.Utils.API2Request;
+const restartEditor = Object.assign({}, definitions['PVE.betterdocker.ImageUpdate'], {
+    apiUrl: '/nodes/pve1/docker/test', digest: 'captured', services: [{ name: 'app', image: 'busybox:1.37' }], restartMode: true,
+    close() {}, callParent() {},
+});
+context.Proxmox.Utils.API2Request = options => restartRequests.push(options);
+restartEditor.initComponent();
+assert.equal(restartEditor.items.length, 1);
+assert.equal(restartEditor.items[0].xtype, 'displayfield');
+restartEditor.submit();
+assert.equal(restartRequests[0].url, '/nodes/pve1/docker/test/images');
+assert.equal(restartRequests[0].method, 'POST');
+assert.equal(JSON.stringify(restartRequests[0].params), '{"digest":"captured"}');
+context.Proxmox.Utils.API2Request = restartApi;
+console.log('Container restart image update posts the digest alone');
 
 const policyAPI = context.Proxmox.Utils.API2Request, policyRequests = [], policyEvents = {};
 let selectedPolicy = 'standard', policyClosed = false, policyDisabled = true;

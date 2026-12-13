@@ -29,7 +29,7 @@ Responses use PVE's `{"data": ...}` envelope. The table below uses `G=/nodes/<no
 | PUT | `G/settings` | Service settings; send `service`, JSON-encoded `settings` and `digest`. |
 | POST | `G/images/preview` | Pull images and prepare a preview; send JSON-encoded `images` mapping service names to image references, plus `digest`. |
 | GET | `G/images` | Read the prepared image IDs, token and recovery state. |
-| POST | `G/images` | Update stopped services; send preview `token`, `digest` and a new `recovery` snapshot name. Requires configuration, snapshot and rollback privileges. |
+| POST | `G/images` | Update stopped services; send preview `token`, `digest` and a new `recovery` snapshot name. Requires configuration, snapshot and rollback privileges. With `container-restart`, send only `digest`; see the container restart section. |
 | POST | `G/action` | `action`: `start`, `shutdown`, `force-stop` or `reboot`. Optional `timeout` in seconds. |
 | POST | `G/migrate` | Move to `target`; running DCTs require `restart=1`. Optional `storage`, `timeout` and `digest`. HA uses native relocation. |
 | POST | `G/clone` | Clone with `newid`, JSON-encoded destination `deployment`, optional `pool`, `storage` and `digest`. `full=0` requests an LVM-thin linked clone of a template. |
@@ -121,7 +121,7 @@ PUT `G/settings` accepts `service`, `digest` and a JSON-encoded `settings` objec
 
 ## Images, disks and recovery
 
-Image updates use two steps. POST `G/images/preview` with `images={"web":"nginx:stable"}` and `digest`, wait for the task, then GET `G/images`. Stop the guest and resolve pending settings before POST `G/images` with the returned `token`, `digest` and a new snapshot name in `recovery`. The update leaves the guest stopped. Previews expire after one hour.
+Image updates use two steps. POST `G/images/preview` with `images={"web":"nginx:stable"}` and `digest`, wait for the task, then GET `G/images`. Stop the guest and resolve pending settings before POST `G/images` with the returned `token`, `digest` and a new snapshot name in `recovery`. The update leaves the guest stopped. Previews expire after one hour. A DCT with `container-restart` rejects the preview and updates in one step; see below.
 
 Start the guest and check application health after updating. Failed or interrupted updates require snapshot rollback. Rollback restores captured data too, discarding subsequent changes. Recovery snapshots remain until explicitly removed.
 
@@ -134,6 +134,8 @@ GET `G/management` reports storage, capabilities and recovery hints. POST `G/rec
 Running guests require `restart=1` for migration. Migration stops, transfers and restarts the services that were active; there is no live migration. Runtime modes must match, and destination storage must support the guest's disks and snapshot history. Resolve pending network changes first. HA uses native relocation.
 
 Set `container-restart=1` with PUT `G/config` to migrate that DCT by container restart. Migration then stops the containers, moves only the configuration and volumes, and recreates and starts the containers on the target after pulling images. Running guests still require `restart=1`. The setting is kept across migration, recovery and backup restore, and also applies to HA relocation and HA replicas, which then hold configuration and volumes only. The writable layer and process state are discarded; snapshot history still moves. Migration is rejected for guests with anonymous volumes or pinned images. If the image pull fails before the commit point, the source containers are restarted and ownership does not change. If the start fails after the commit point, the guest stays stopped on the target. Without the setting, migration keeps the container state exactly as before.
+
+On a DCT with `container-restart`, POST `G/images` with only `digest` (no preview, `token` or `recovery`). The task pulls the image of every service that has containers and compares it with the image the containers run. It recreates only the services whose image changed, then starts them if the DCT was running; a stopped DCT stays stopped. It takes no snapshot and does not require stopping the DCT or removing HA management. Nothing is restarted, and the task log and GET `G/images` (`reason`, `restarted`, `changes`) say why, when the images are unchanged. The task fails without restarting anything when a pull fails, when pinned images (`images.json`) exist, when pending changes exist, or for a template. Container contents are discarded; volumes are kept.
 
 Clone uses `newid` and a JSON-encoded destination `deployment`. Full clones are the default. `full=0` is available for LVM-thin templates and keeps the clone on source storage. Clone and restore use the destination endpoints; migration keeps the existing addresses and MACs.
 

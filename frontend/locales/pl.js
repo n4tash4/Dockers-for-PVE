@@ -29,6 +29,7 @@
             "New image": "Nowy obraz",
             "Recovery snapshot": "Migawka odzyskiwania",
             "Updating images requires a stopped DCT. Roll back the recovery snapshot to restore containers and data.": "Aktualizacja obrazów wymaga zatrzymanego DCT. Rollback migawki odzyskiwania przywróci kontenery i dane.",
+            "Pulls the images of all services and recreates the services whose image changed. Container contents are discarded; volumes are kept. Nothing is restarted when the images are unchanged.": "Pobiera obrazy wszystkich usług i odtwarza usługi, których obraz się zmienił. Zawartość kontenerów jest odrzucana, woluminy zostają. Gdy obrazy się nie zmieniły, nic nie jest restartowane.",
 
             "Remove owned disks, volumes and project files": "Usuń dyski, wolumeny i pliki należące do projektu",
             "External mounts are retained.": "Zewnętrzne punkty montowania są zachowywane.",

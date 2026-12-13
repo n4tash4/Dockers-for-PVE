@@ -6,6 +6,16 @@ Ext.define('PVE.betterdocker.ImageUpdate', {
         let plan;
         me.title = translate('Update images');
         me.url = me.apiUrl + '/images'; me.method = 'POST'; me.submitText = translate('Update');
+        if (me.restartMode) {
+            me.height = 200;
+            me.items = [{ xtype: 'displayfield', value: translate('Pulls the images of all services and recreates the services whose image changed. Container contents are discarded; volumes are kept. Nothing is restarted when the images are unchanged.') }];
+            me.submit = function () {
+                request({ url: me.apiUrl + '/images', method: 'POST', waitMsgTarget: me, params: { digest: me.digest },
+                    success: response => { trackTask(response, me.ownerPanel); me.close(); } });
+            };
+            me.callParent();
+            return;
+        }
         me.items = [{ xtype: 'grid', itemId: 'images', height: 190,
             selModel: { selType: 'checkboxmodel', mode: 'MULTI' },
             listeners: { selectionchange: function (_, records) { me.down('#preview')?.setDisabled(!records.length); } },

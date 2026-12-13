@@ -28,6 +28,7 @@
             "New image": "New image",
             "Recovery snapshot": "Recovery snapshot",
             "Updating images requires a stopped DCT. Roll back the recovery snapshot to restore containers and data.": "Updating images requires a stopped DCT. Roll back the recovery snapshot to restore containers and data.",
+            "Pulls the images of all services and recreates the services whose image changed. Container contents are discarded; volumes are kept. Nothing is restarted when the images are unchanged.": "Pulls the images of all services and recreates the services whose image changed. Container contents are discarded; volumes are kept. Nothing is restarted when the images are unchanged.",
 
             "Remove owned disks, volumes and project files": "Remove owned disks, volumes and project files",
             "External mounts are retained.": "External mounts are retained.",

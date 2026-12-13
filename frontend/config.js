@@ -472,8 +472,8 @@ Ext.define('PVE.betterdocker.Config', {
                         me.selectById('logs'); const view = me.down('#logs');
                         if (record && view) { view.setTarget(record.get('service'), record.get('id')); }
                     } }, { text: translate('Update images'), bdWrite: true, bdScope: 'images', handler: () => {
-                        if (!can('images') || locked() || current.template || current.ha?.managed) { return; }
-                        openEditor(me, 'images', () => Ext.create('PVE.betterdocker.ImageUpdate', { ownerPanel: me, apiUrl: url, nodename: info.node,
+                        if (!can('images') || locked() || current.template || (current.ha?.managed && !current.container_restart)) { return; }
+                        openEditor(me, 'images', () => Ext.create('PVE.betterdocker.ImageUpdate', { ownerPanel: me, apiUrl: url, nodename: info.node, restartMode: Boolean(current.container_restart),
                             services: current.services, digest: current.digest, stopped: !current.containers.some(c => ['running', 'restarting', 'paused'].includes(c.state)) }));
                     } }]), { layout: 'fit' }),
             card('Resources', 'resources', 'cube', [properties('resourceGrid')],

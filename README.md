@@ -59,7 +59,7 @@ PVE still manages networking, storage, and permissions as root in both modes. Ro
 >
 > Resource limits apply per service replica. Aggregate budgets cover configured allocations, while data-disk quotas do not cover all images, logs, writable layers, or snapshots. Snapshot and backup consistency depends on the application; keep independent backups.
 >
-> Migration requires downtime. Migration, replication, and HA require compatible runtime modes and storage. HA recovery also needs quorum and a complete replica on an eligible node. Enabling **Container restart migration** on a DCT moves only its configuration and volumes and recreates the containers on the target; see `API_DOCS.md` for the limits.
+> Migration requires downtime. Migration, replication, and HA require compatible runtime modes and storage. HA recovery also needs quorum and a complete replica on an eligible node. Enabling **Container restart migration** on a DCT moves only its configuration and volumes and recreates the containers on the target; **Update images** on such a DCT only pulls the images and recreates the services whose image changed, without a snapshot or stopping HA. See `API_DOCS.md` for the limits.
 
 ## Installation
 
