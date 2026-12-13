@@ -228,6 +228,54 @@ print 'PASS';
             result = subprocess.run(['perl', '-e', code, folder], check=True, capture_output=True, text=True)
             self.assertEqual(result.stdout, 'PASS')
 
+    def test_deployment_edit_restarts_only_a_guest_that_was_running(self):
+        source = route_source('Deployment')
+        start = source.index('    code => sub {', source.index("name => 'update',"))
+        end = source.index('\n    },\n});', start)
+        body = source[start:end].removeprefix('    code => sub {').replace("DIR => '/run'", 'DIR => $tmpdir')
+        with tempfile.TemporaryDirectory() as folder:
+            code = r'''
+use JSON::PP qw(decode_json encode_json);
+use File::Temp qw(tempfile);
+my $tmpdir = $ARGV[0]; my $helper = '/helper';
+our ($forks, $running, $ha, $template, $fail, @calls) = (0, 1, 0, 0, 0);
+sub check_digest {}
+sub task_id { 101 }
+sub ha_managed { $main::ha }
+sub output { $_[0]->[0] eq 'access-state' ? encode_json({active_containers=>$main::running, template=>$main::template, operation=>{}, migration=>undef}) : '' }
+package PVE::Tools;
+sub run_command { my ($c) = @_; push @main::calls, $c->[1] eq 'action' ? $c->[4] : $c->[1];
+    die "update failed\n" if $c->[1] eq 'update' && $main::fail; }
+package PVE::RPCEnvironment;
+sub get { bless {}, __PACKAGE__ }
+sub get_user { 'root@pam' }
+sub fork_worker { my ($s, $type, $id, $user, $code) = @_; $main::forks++; eval { $code->() }; my $e = $@; return $e ? "FAIL:$e" : 'UPID:test'; }
+package main;
+my $edit = sub { BODY };
+my %args = (id=>'a' x 32, node=>'pve', deployment=>'{}', digest=>'f' x 64);
+$edit->(\%args);
+die "Unexpected calls without restart: @calls" unless "@calls" eq 'validate update';
+@calls = ();
+$edit->({%args, restart=>1});
+die "Wrong order: @calls" unless "@calls" eq 'validate stop update start';
+@calls = (); $running = 0;
+$edit->({%args, restart=>1});
+die "Stopped guest was started: @calls" if grep { $_ eq 'start' || $_ eq 'stop' } @calls;
+@calls = (); $running = 1; $fail = 1;
+my $result = $edit->({%args, restart=>1});
+die "Original not started after failed edit: @calls" unless "@calls" eq 'validate stop update start' && $result =~ /update failed/;
+$fail = 0; @calls = ();
+for my $case ([ha=>1, qr/HA/], [template=>1, qr/template/]) {
+    local ($ha, $template) = (0, 0);
+    ($case->[0] eq 'ha' ? $ha : $template) = 1;
+    eval { $edit->({%args, restart=>1}); };
+    die "Allowed restart for $case->[0]" unless $@ =~ $case->[2];
+}
+unlink $_ for glob "$tmpdir/betterdocker-*";
+print 'PASS';
+'''.replace('BODY', body)
+            result = subprocess.run(['perl', '-e', code, folder], check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout, 'PASS')
     def test_host_api_has_no_lxc_schema_and_resources_do_not_expose_secrets(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)

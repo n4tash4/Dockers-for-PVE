@@ -27,6 +27,7 @@ Support development on Ko-fi.
 - Deploy Docker images and Compose stacks from the PVE interface.
 - Start, stop, restart, clone, and manage guests from the guest tree and context menus.
 - Open a console, read service logs, and view CPU, memory, network, and disk metrics.
+- Edit a deployment's Compose file and `.env` after launch, optionally restarting a running DCT.
 - Configure service resources, network endpoints, published ports, and managed data disks.
 - Create snapshots, roll back changes, and back up or restore through PVE storage, including Proxmox Backup Server.
 - Use PVE permissions, API tokens, resource pools, tags, templates, and task history.

@@ -93,6 +93,7 @@
             "Load .env": "Wczytaj .env",
             "Lines": "Wiersze",
             "Edit deployment": "Edytuj wdrożenie",
+            "Stop, apply and start again": "Zatrzymaj, zastosuj i uruchom ponownie",
             "Partially running": "Częściowo uruchomiony",
             "Deploying": "Wdrażanie",
             "Deployment failed": "Wdrożenie nie powiodło się",

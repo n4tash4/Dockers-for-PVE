@@ -204,6 +204,7 @@ Ext.define('PVE.betterdocker.Config', {
         const act = operation => { if (!guestActions(info, current, me.pendingTask)[operation].disabled) { dockerAction(info, operation, me); } };
         const editDeployment = () => request({ url, method: 'GET', success: response => {
             Ext.create('PVE.betterdocker.DeploymentEdit', { ownerPanel: me, projectId: identifier, vmid: info.vmid, nodename: info.node,
+                running: Boolean(current?.containers?.some(item => ['running', 'restarting', 'paused'].includes(item.state)) && !current.template && !current.ha?.managed),
                 deployment: response.result.data.deployment, digest: response.result.data.digest }).show();
         } });
         const editDataDisk = () => {

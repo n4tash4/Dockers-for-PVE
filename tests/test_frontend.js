@@ -1018,6 +1018,22 @@ digestRequests.at(-1).success({ result: { data: [] } });
 assert.equal(digestRequests.at(-1).params.digest, editorDigest);
 assert(digestRequests.at(-1).url.endsWith('/' + 'e'.repeat(32)));
 console.log('Deployment editing submits the digest captured when the editor opened');
+// A running DCT offers a stop, apply and start again box; stopped DCTs do not.
+for (const running of [true, false]) {
+    digestRequests.length = 0;
+    const restartEditor = { digest: editorDigest, running, vmid: 105, projectId: 'e'.repeat(32), nodename: 'pve',
+        deployment: { name: 'restart-test', mode: 'compose', compose: 'services: {}', bridge: 'vmbr0', address: '192.0.2.250/20', ipv4mode: 'static' },
+        callParent, down() { return null; }, formPanel: { getForm() { return { isValid: () => true }; } },
+        getValues() { return { mode: 'compose', compose: 'services: {}', restart: 1 }; } };
+    definitions['PVE.betterdocker.DeploymentEdit'].initComponent.call(restartEditor);
+    const box = restartEditor.items[0].items.find(item => item.itemId === 'restartBox');
+    assert.equal(Boolean(box), running);
+    restartEditor.submit();
+    digestRequests.at(-1).success({ result: { data: [] } });
+    assert.equal(digestRequests.at(-1).params.restart, running ? 1 : undefined);
+    assert.equal(JSON.parse(digestRequests.at(-1).params.deployment).restart, undefined);
+}
+console.log('Deployment editing offers restart only for a running DCT');
 // Resource/DNS/options and disk editors retain their own version across status refreshes.
 const digestEvents = {}, capturedEditors = [];
 const digestPanel = { pveSelNode: configPanel.pveSelNode, callParent,

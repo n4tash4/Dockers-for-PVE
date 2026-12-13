@@ -92,6 +92,7 @@
             "Load .env": "Load .env",
             "Lines": "Lines",
             "Edit deployment": "Edit deployment",
+            "Stop, apply and start again": "Stop, apply and start again",
             "Partially running": "Partially running",
             "Deploying": "Deploying",
             "Deployment failed": "Deployment failed",

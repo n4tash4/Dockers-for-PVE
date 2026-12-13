@@ -74,11 +74,18 @@ sub register_api {
         description => 'Edit a deployment and apply Compose changes without changing its project IP.', permissions => $root,
         parameters => { additionalProperties => 0, properties => {
             node => $node, id => $id, digest => $digest, deployment => { type => 'string', maxLength => 262144 },
+            restart => { type => 'boolean', optional => 1, default => 0, description => 'Stop a running DCT, apply the edit, then start it again.' },
         } },
         returns => { type => 'string' },
         code => sub {
             my ($param) = @_;
             PVE::API2::BetterDocker::check_digest($param);
+            if ($param->{restart}) {
+                die "Remove the DCT from HA before editing it while running\n" if PVE::API2::BetterDocker::ha_managed($param->{id}, $param->{node});
+                my $state = decode_json(PVE::API2::BetterDocker::output(['access-state', $param->{id}, $param->{node}]));
+                die "A DCT template cannot be restarted for an edit\n" if $state->{template};
+                die "Wait for the current operation or migration to finish before editing\n" if $state->{operation} && $state->{operation}->{active} || $state->{migration};
+            }
             my ($fh, $path) = tempfile('betterdocker-XXXXXX', DIR => '/run', UNLINK => 0);
             chmod 0600, $path;
             print $fh $param->{deployment}; close $fh;
@@ -86,8 +93,16 @@ sub register_api {
             if (my $err = $@) { unlink $path; die $err; }
             my $rpcenv = PVE::RPCEnvironment::get();
             my $upid = eval { $rpcenv->fork_worker('betterdockerupdate', PVE::API2::BetterDocker::task_id($param->{id}, $param->{node}), $rpcenv->get_user(), sub {
-                eval { PVE::Tools::run_command([$helper, 'update', $param->{id}, $param->{node}, $path, $param->{digest} // '']); };
-                my $err = $@; unlink $path; die $err if $err;
+                my $was_running = $param->{restart} &&
+                    decode_json(PVE::API2::BetterDocker::output(['access-state', $param->{id}, $param->{node}]))->{active_containers};
+                my $err;
+                eval { PVE::Tools::run_command([$helper, 'action', $param->{id}, $param->{node}, 'stop']) if $was_running;
+                    PVE::Tools::run_command([$helper, 'update', $param->{id}, $param->{node}, $path, $param->{digest} // '']); };
+                $err = $@; unlink $path;
+                # A failed edit has already rolled back; the original containers still start again.
+                eval { PVE::Tools::run_command([$helper, 'action', $param->{id}, $param->{node}, 'start']) if $was_running; };
+                $err ||= $@;
+                die $err if $err;
             }); };
             if (my $err = $@) { unlink $path; die $err; }
             return $upid;

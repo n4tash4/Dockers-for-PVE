@@ -184,7 +184,8 @@ Ext.define('PVE.betterdocker.DeploymentEdit', {
                 importFile('Load YAML', 'compose', 240000)] },
             { xtype: 'container', itemId: 'imageFields', layout: 'anchor', items: [imageField(defaults.image || ''),
                 field('ports', 'Published ports', defaults.ports || '', { xtype: 'textarea', height: 120 })] },
-        ], advancedItems: [
+        ].concat(me.running ? [{ xtype: 'proxmoxcheckbox', itemId: 'restartBox', name: 'restart', uncheckedValue: 0, defaultValue: 0,
+            boxLabel: translate('Stop, apply and start again') }] : []), advancedItems: [
             field('environment', '.env', defaults.environment || '', { xtype: 'pveBetterDockerCodeArea', height: 65, maxLength: 16000 }),
             importFile('Load .env', 'environment', 16000),
         ] }];
@@ -192,9 +193,10 @@ Ext.define('PVE.betterdocker.DeploymentEdit', {
             if (!me.formPanel.getForm().isValid()) { return; }
             const changed = me.getValues();
             const payload = JSON.stringify(deployment(Object.assign({}, defaults, changed, { vmid: me.vmid })));
+            const restart = me.running && Number(changed.restart) === 1 ? { restart: 1 } : {};
             request({ url: '/nodes/' + encodeURIComponent(me.nodename) + '/docker', method: 'PUT',
                 params: { id: me.projectId, deployment: payload }, waitMsgTarget: me,
-                success: () => request({ url: me.url, method: 'PUT', params: { deployment: payload, digest }, waitMsgTarget: me,
+                success: () => request({ url: me.url, method: 'PUT', params: Object.assign({ deployment: payload, digest }, restart), waitMsgTarget: me,
                     success: response => { trackTask(response, me.ownerPanel); task(response); me.close(); } }) });
         };
         me.callParent();

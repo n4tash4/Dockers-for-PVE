@@ -20,6 +20,7 @@ Responses use PVE's `{"data": ...}` envelope. The table below uses `G=/nodes/<no
 | GET | `/nodes/<node>/docker?diagnostics=1` | Administrator diagnostics, including the node's `runtime` and `runtime_health`. Returns an array with one diagnostic object. |
 | POST | `/nodes/<node>/docker` | Create a DCT; send `deployment` as a JSON-encoded string and optional `pool` and `start`. Omitted `start` starts the DCT immediately. |
 | PUT | `/nodes/<node>/docker` | Preview the JSON-encoded `deployment` without creating a guest. Set `resources_only=1` to read service limits before choosing a network; network access is still checked on creation. |
+| GET / PUT | `G` | GET returns the `deployment` object (Compose, `.env`) and `digest`. PUT edits it: send JSON-encoded `deployment`, the `digest` and optional `restart=1`. Compose and `.env` are replaced and the services are recreated; volumes and writable layers are kept. Project name, bridge, IP, MAC and image tags of deployed services cannot change. The DCT must be stopped unless `restart=1`, which stops a running DCT, applies the edit and starts it again, including after a failed edit. HA-managed DCTs, templates and DCTs with an active operation are rejected. |
 | GET | `G/management` | Status, services, capabilities and configuration digest. |
 | GET / PUT | `G/config` | Notes, tags, protection, startup and hook configuration. |
 | GET / PUT | `G/network` | Endpoint settings, pending changes and firewall flag. PUT `revert=1` with `digest` to discard pending network changes. |
@@ -84,6 +85,18 @@ curl --fail --silent --show-error \
   --data-urlencode deployment@deployment.json \
   "$PVE_URL/api2/json/nodes/pve1/docker"
 ```
+
+## Edit a deployment
+Read the current deployment and digest with `GET $G`. Change `compose` or `environment` (the project `.env` text) in the returned `deployment` object, save it as `deployment.json`, then send it with the digest:
+```bash
+curl --fail --silent --show-error -X PUT \
+  -H "Authorization: PVEAPIToken=$PVE_TOKEN" \
+  --data-urlencode deployment@deployment.json \
+  --data-urlencode digest=<digest-from-GET> \
+  --data-urlencode restart=1 \
+  "$PVE_URL/api2/json$G"
+```
+Omit `restart` to edit a stopped DCT; a running DCT is rejected. With `restart=1` the DCT is stopped, edited and started again only if it was running. If the edit fails, the original containers are restored and started again.
 
 Use native PVE routes for pools, backup jobs, storage, replication, HA and tasks. DCT HA resource IDs use `docker:<vmid>`. The installed PVE API schema describes each route's accepted parameters. Deployment source and environment variables require configuration privileges; audit access does not expose them.
 
