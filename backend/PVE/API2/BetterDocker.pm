@@ -405,6 +405,10 @@ sub ha_managed {
     return PVE::HA::Config::get_service_status("docker:$vmid")->{managed};
 }
 
+sub container_restart {
+    my ($identifier, $node) = @_;
+    return decode_json(output(['detail', $identifier, $node]))->{container_restart} ? 1 : 0;
+}
 # Use the same destination allocation rule as native CT creation and cloning.
 sub check_destination_pool {
     my ($param, $vmid) = @_;
@@ -498,7 +502,8 @@ sub register_docker_method {
             $caps = capabilities($param->{id}, $param->{node});
         }
         if ($param->{id} && $param->{node} && $name =~ /^(?:image_preview|image_apply|update|template|destroy|service_action|set_disk|settings|set_project_limits|reset_settings|set_security_policy|snapshot)$/ &&
-            ($name ne 'snapshot' || ($param->{action} // '') eq 'restore') && ha_managed($param->{id}, $param->{node})) {
+            ($name ne 'snapshot' || ($param->{action} // '') eq 'restore') && ha_managed($param->{id}, $param->{node}) &&
+            !($name eq 'image_apply' && container_restart($param->{id}, $param->{node}))) {
             die "Remove the DCT from HA before changing its deployment, services or persistent state\n";
         }
         my $scope = method_scope($name, $param);

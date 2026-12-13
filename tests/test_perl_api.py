@@ -276,6 +276,28 @@ print 'PASS';
 '''.replace('BODY', body)
             result = subprocess.run(['perl', '-e', code, folder], check=True, capture_output=True, text=True)
             self.assertEqual(result.stdout, 'PASS')
+    def test_image_apply_ha_guard_exempts_only_container_restart_dcts(self):
+        source = (ROOT / 'backend/PVE/API2/BetterDocker.pm').read_text()
+        helper = source[source.index('sub container_restart {'):source.index('# Use the same destination allocation rule')]
+        wrapper = source[source.index("if ($param->{id} && $param->{node} && $name =~ /^(?:image_preview"):source.index('my $scope = method_scope($name, $param);')]
+        code = r'''
+use JSON::PP qw(decode_json);
+our $flag = 0;
+sub output { '{"container_restart":' . ($main::flag ? 'true' : 'false') . '}' }
+sub ha_managed { 1 }
+HELPER
+sub guard { my ($name, $param) = @_; eval { WRAPPER }; return $@ ? 'denied' : 'allowed'; }
+my %p = (id => 'a' x 32, node => 'pve');
+die 'unflagged apply allowed' unless guard('image_apply', \%p) eq 'denied';
+die 'unflagged preview allowed' unless guard('image_preview', \%p) eq 'denied';
+$flag = 1;
+die 'flagged apply denied' unless guard('image_apply', \%p) eq 'allowed';
+die 'flagged preview allowed' unless guard('image_preview', \%p) eq 'denied';
+die 'flagged update allowed' unless guard('update', \%p) eq 'denied';
+print 'PASS';
+'''.replace('HELPER', helper).replace('WRAPPER', wrapper)
+        result = subprocess.run(['perl', '-e', code], check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout, 'PASS')
     def test_host_api_has_no_lxc_schema_and_resources_do_not_expose_secrets(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
