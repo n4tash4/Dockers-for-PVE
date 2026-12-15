@@ -83,7 +83,18 @@ def daemon_prepare(node):
             worker.run(['docker', 'update', '--restart=no', *[row['id'] for row in rows]], capture_output=True)
 
 
+def stop_foreign_containers(node):
+    # Docker's own restart policies start containers of guests that HA moved to another node.
+    with worker.locked():
+        for info in worker.summaries():
+            if info['node'] == node:
+                continue
+            active = [item['id'] for item in worker.container_records(info['id'])
+                      if item['state'] in ('running', 'restarting', 'paused')]
+            if active:
+                worker.run(['docker', 'stop', *active], capture_output=True)
 def daemon_resume(node):
+    stop_foreign_containers(node)
     path = worker.ROOT.parent / 'lifecycle.json'
     if not path.exists():
         return

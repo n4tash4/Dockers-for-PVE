@@ -49,6 +49,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn(['docker','update','--restart=on-failure:3','b'*64],[call.args[0] for call in run.call_args_list])
         self.assertFalse(path.exists())
 
+    def test_resume_stops_containers_of_guests_owned_by_another_node(self):
+        other=json.loads((self.metadata/(ID+'.json')).read_text());other['node']='other'
+        records=[{'id':'a'*64,'state':'running'},{'id':'b'*64,'state':'exited'}]
+        for boot in ('same','previous'):
+            self.journal(boot)
+            with self.boot_file(),patch.object(worker,'summaries',return_value=[other]),patch.object(worker,'container_records',return_value=records),patch.object(worker,'run') as run:
+                worker.daemon_resume('pve')
+            self.assertEqual([call.args[0] for call in run.call_args_list],[['docker','stop','a'*64]])
     def test_new_boot_leaves_start_to_pve(self):
         path=self.journal('previous')
         with self.boot_file(),patch.object(worker,'run') as run:worker.daemon_resume('pve')
