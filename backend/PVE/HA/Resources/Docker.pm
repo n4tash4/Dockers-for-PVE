@@ -113,10 +113,55 @@ sub get_static_stats {
     return { maxcpu => $info->{metrics}->{cpus} // 1, maxmem => $info->{metrics}->{maxmem} // 0 };
 }
 
+sub placement_allowed {
+    my ($rules, $usage, $sid, $ss, $node) = @_;
+    my $online = { map { $_ => 1 } $usage->list_nodes() };
+    return 0 unless $online->{$node};
+    my (undef, $preferred) = PVE::HA::Rules::NodeAffinity::get_node_affinity($rules->{'node-affinity'}, $sid, $online);
+    my $candidates = { %$preferred };
+    my ($together, $separate) = PVE::HA::Rules::ResourceAffinity::get_resource_affinity($rules->{'resource-affinity'}, $sid, $ss, $online);
+    PVE::HA::Rules::ResourceAffinity::apply_negative_resource_affinity($separate, $candidates);
+    PVE::HA::Rules::ResourceAffinity::apply_positive_resource_affinity($together, $candidates);
+    return 0 unless $candidates->{$node};
+    # The static and dynamic schedulers know each node's size and each service's reservation.
+    my ($nodes, $services) = @$usage{qw(node-stats service-stats)};
+    return 1 unless $nodes && $services;
+    my $size = $nodes->{$node} or return 0;
+    my $want = $services->{$sid}->{usage} // {};
+    my $used = 0;
+    for my $other (keys %$ss) {
+        next if $other eq $sid || ($ss->{$other}->{node} // '') ne $node;
+        next if ($ss->{$other}->{state} // '') =~ /\A(?:stopped|request_stop|error|fence|recovery)\z/;
+        $used += $services->{$other}->{usage}->{maxmem} // 0;
+    }
+    return 0 if ($want->{maxcpu} // 0) > $size->{maxcpu};
+    return $used + ($want->{maxmem} // 0) <= $size->{maxmem} ? 1 : 0;
+}
+sub recovery_node {
+    my ($native, $rules, $usage, $sid, $ss) = @_;
+    return $native unless defined($native) && $sid =~ /\Adocker:([1-9][0-9]{2,8})\z/;
+    my $vmid = $1;
+    return $native if ($ss->{$sid}->{state} // '') ne 'recovery' || defined($ss->{$sid}->{maintenance_node});
+    my $targets = eval { __PACKAGE__->config($vmid)->{replication}->{targets} } // {};
+    my @fresh = sort {
+        $targets->{$b}->{last_sync} <=> $targets->{$a}->{last_sync} || ($b eq $native) <=> ($a eq $native) || $a cmp $b
+    } grep { $targets->{$_}->{last_sync} } keys %$targets;
+    for my $node (@fresh) {
+        return $node if $node eq $native || placement_allowed($rules, $usage, $sid, $ss, $node);
+    }
+    return $native;
+}
 my $installed;
 sub hook {
     return if $installed++;
     no warnings 'redefine';
+    require PVE::HA::Manager;
+    my $select = \&PVE::HA::Manager::select_service_node;
+    # Recover onto the node holding the newest replicated copy when native placement rules allow it.
+    *PVE::HA::Manager::select_service_node = sub {
+        my ($rules, $usage, $sid, $conf, $ss) = @_;
+        return recovery_node($select->(@_), $rules, $usage, $sid, $ss);
+    };
     PVE::BetterDocker::Backup::hook_inventory('PVE::HA::Config');
     my $parse = \&PVE::HA::Config::parse_sid;
     *PVE::HA::Config::parse_sid = sub {
