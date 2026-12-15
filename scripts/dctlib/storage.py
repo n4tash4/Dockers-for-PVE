@@ -104,11 +104,9 @@ def storage_unmount(identifier):
         unmount(identifier, key)
     point = worker.ROOT / identifier / 'storage-data'
     unit = worker.capture(['systemd-escape', '--path', '--suffix=mount', str(point)]).strip()
-    # Drop this disk's Requires link before stopping its mount unit.
-    # Otherwise systemd can stop the node's Docker daemon as a dependency.
+    # Stopping the unit would stop whatever Requires it, which includes the node's runtime and lifecycle units.
     worker.run(['systemctl', 'disable', unit], check=False, capture_output=True)
     worker.run(['systemctl', 'daemon-reload'], capture_output=True)
-    worker.run(['systemctl', 'stop', unit], check=False, capture_output=True)
     if os.path.ismount(point):
         worker.run(['umount', str(point)])
 

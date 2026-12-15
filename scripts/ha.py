@@ -61,6 +61,14 @@ def release(identifier, node):
         worker.restore_restart_policy(identifier)
 
 
+def clean_former(identifier, node):
+    with worker.operation(identifier, 'ha-clean', wait_timeout=300), worker.locked(identifier):
+        current = info(identifier)
+        if node != worker.current_node() or current['node'] == node:
+            raise ValueError('This node owns the guest; there is no former copy to remove')
+        if not (worker.ROOT / identifier / 'ha.json').exists():
+            raise ValueError('This node holds no HA copy of the guest')
+        transfer.clean_local(identifier, current)
 def checkpoint(current, target):
     return replica.checkpoint(current.get('replication', {}), target)
 
@@ -160,7 +168,7 @@ def main():
     if os.geteuid():
         raise SystemExit('Root required')
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('enroll', 'release', 'check_recovery', 'check_target', 'power', 'running', 'recover_guest'))
+    parser.add_argument('action', choices=('enroll', 'release', 'check_recovery', 'check_target', 'power', 'running', 'recover_guest', 'clean_former'))
     parser.add_argument('values', nargs='+')
     args = parser.parse_args()
     os.environ[WAIT_ENV] = '300'

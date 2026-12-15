@@ -66,7 +66,7 @@ my $info = defined($public) ? decode_json($public) : read_json($exists ? "$metad
 if ($exists && $info->{node} ne PVE::INotify::nodename() && $p->{action} =~ /\Afree(?:-check)?\z/) {
     my $local = read_json("$base/storage.json");
     die "Local disk ownership changed\n" unless $local->{vmid} == $info->{vmid};
-    $info = $local;
+    $info = { %$local, node => PVE::INotify::nodename() };
 }
 die "Deleted guest permits disk cleanup only\n" if !$exists && $p->{action} ne 'free' && $p->{action} ne 'free-check' && $p->{action} ne 'snapshot-delete';
 my $vmid = $info->{vmid};

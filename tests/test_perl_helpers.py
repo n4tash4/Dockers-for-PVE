@@ -169,6 +169,26 @@ print defined(read_guest($ARGV[0],'pve')) ? 'FOUND' : 'MISSING';
             finally:
                 path.chmod(0o600)
 
+    def test_storage_bridge_frees_a_copy_the_cluster_assigns_to_another_node(self):
+        source = (ROOT / 'scripts/storage.pl').read_text()
+        block = re.search(r'^my \$public = .*?^die "Wrong node\\n"[^\n]*$', source, re.M | re.S).group()
+        program = r'''
+use strict; use warnings; use JSON::PP qw(decode_json);
+package PVE::Cluster; sub get_config { '{"node":"new","vmid":100}' }
+package PVE::INotify; sub nodename { 'old' }
+package main;
+sub decode_json { JSON::PP::decode_json(@_) }
+sub read_json { { node => $main::local_node, vmid => 100 } }
+our $local_node = 'new';
+my ($metadata, $base, $id, $p) = ('/etc/pve/betterdocker', '/unused', 'a' x 32, { action => shift @ARGV });
+my $info;
+BLOCK
+print 'PASS';
+'''.replace('BLOCK', block)
+        for action, expected in (('free', 0), ('free-check', 0), ('inspect', 255)):
+            with self.subTest(action=action):
+                result = subprocess.run(['perl', '-e', program, action], capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
     def test_cluster_ipc_preserves_ownership_checks_and_real_absence(self):
         source = (ROOT / 'backend/PVE/API2/BetterDocker.pm').read_text()
         function = re.search(r'^sub read_guest \{.*?^\}', source, re.M | re.S).group()

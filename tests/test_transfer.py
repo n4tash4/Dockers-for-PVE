@@ -70,6 +70,17 @@ class TransferTests(unittest.TestCase):
             transfer.clean_local(ID, {'id': ID, 'replication': {'volid': 'zfs:vm-100-disk-1', 'volumes': ['zfs:vm-100-disk-0']}})
         self.assertEqual([call.kwargs['volid'] for call in storage.call_args_list], ['zfs:vm-100-disk-3'])
 
+    def test_cleanup_does_not_stop_units_that_depend_on_the_data_mount(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(worker, 'container_records', return_value=[]), patch('dctlib.recovery.require_docker'), \
+                patch.object(worker, 'capture', return_value='fixture.mount'), patch.object(worker, 'run') as run, \
+                patch.object(worker, 'remove_network'), patch.object(transfer.history, 'remove'), \
+                patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0'}), \
+                patch('dctlib.storage.os.path.ismount', return_value=True), patch.object(worker, 'pve_storage'):
+            transfer.clean_local(ID, {'id': ID})
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([command for command in commands if command[:2] == ['systemctl', 'stop']], [])
+        self.assertIn(['umount', str(Path(temporary) / 'projects' / ID / 'storage-data')], commands)
     def test_pending_endpoint_cannot_be_silently_discarded_by_migration(self):
         with patch.object(worker, 'operation'), patch.object(worker, 'locked'), \
              patch.object(worker, 'detail', return_value={'id':ID,'node':'source'}), \

@@ -55,6 +55,36 @@ class HATests(unittest.TestCase):
             mount.assert_not_called()
             unmount.assert_called_once_with(ID)
 
+    def test_former_owner_copy_is_removed_with_the_new_owners_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'; (root / ID).mkdir(parents=True)
+            (root / ID / 'ha.json').write_text('{}')
+            metadata = Path(temporary) / 'metadata'; metadata.mkdir()
+            current = {'id': ID, 'node': 'other'}
+            state.write(metadata / (ID + '.json'), current)
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch.object(worker, 'current_node', return_value='pve'), \
+                    patch.object(worker, 'operation'), patch.object(worker, 'locked'), \
+                    patch.object(transfer, 'clean_local') as cleanup:
+                ha.clean_former(ID, 'pve')
+            cleanup.assert_called_once_with(ID, current)
+    def test_former_owner_cleanup_refuses_a_guest_this_node_owns_or_a_copy_outside_ha(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'; (root / ID).mkdir(parents=True)
+            metadata = Path(temporary) / 'metadata'; metadata.mkdir()
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch.object(worker, 'current_node', return_value='pve'), \
+                    patch.object(worker, 'operation'), patch.object(worker, 'locked'), \
+                    patch.object(transfer, 'clean_local') as cleanup:
+                state.write(metadata / (ID + '.json'), {'id': ID, 'node': 'pve'})
+                (root / ID / 'ha.json').write_text('{}')
+                with self.assertRaisesRegex(ValueError, 'owns the guest'):
+                    ha.clean_former(ID, 'pve')
+                state.write(metadata / (ID + '.json'), {'id': ID, 'node': 'other'})
+                (root / ID / 'ha.json').unlink()
+                with self.assertRaisesRegex(ValueError, 'no HA copy'):
+                    ha.clean_former(ID, 'pve')
+            cleanup.assert_not_called()
     def test_status_refresh_does_not_create_an_unowned_recovery_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'projects'
