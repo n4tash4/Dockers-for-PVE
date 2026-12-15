@@ -2,6 +2,7 @@ package PVE::BetterDocker::Replication;
 
 use strict;
 use warnings;
+use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 use JSON qw(decode_json);
 use PVE::Cluster;
 use PVE::INotify;
@@ -52,18 +53,27 @@ sub get_replicatable_volumes {
         $volume = decode_json(helper($conf->{node}, 'ensure', $conf->{id}, $conf->{node}));
     }
     return {} unless $volume;
-    my $volid = $volume->{volid};
-    my ($sid) = PVE::Storage::parse_volume_id($volid);
-    my (undef, undef, $owner, undef, undef, $base, $format) = PVE::Storage::parse_volname($cfg, $volid);
-    die "Invalid DCT replication volume\n" unless $owner == $vmid && !$base && $format eq 'raw' &&
-        PVE::Storage::storage_config($cfg, $sid)->{type} eq 'zfspool';
-    die "DCT replication storage is unsupported\n" unless $cleanup || PVE::Storage::volume_has_feature($cfg, 'replicate', $volid);
-    return { $volid => 1 };
+    my $volumes = {};
+    for my $volid ($volume->{volid}, @{$volume->{volumes} // []}) {
+        my ($sid) = PVE::Storage::parse_volume_id($volid);
+        my (undef, undef, $owner, undef, undef, $base, $format) = PVE::Storage::parse_volname($cfg, $volid);
+        die "Invalid DCT replication volume\n" unless $owner == $vmid && !$base && $format eq 'raw' &&
+            PVE::Storage::storage_config($cfg, $sid)->{type} eq 'zfspool';
+        die "DCT replication storage is unsupported\n" unless $cleanup || PVE::Storage::volume_has_feature($cfg, 'replicate', $volid);
+        $volumes->{$volid} = 1;
+    }
+    return $volumes;
 }
 
 sub guest_type { return 'docker'; }
 sub __snapshot_check_running { my ($class, $vmid, $conf) = @_; return (($conf->{status} // '') =~ /^(running|partial)$/ ? 1 : 0); }
-sub __snapshot_check_freeze_needed { my ($class, $vmid, $conf) = @_; return (($conf->{status} // '') =~ /^(running|partial)$/ ? 1 : 0, 0); }
+sub __snapshot_check_freeze_needed { my ($class, $vmid, $conf) = @_; my $running = $class->__snapshot_check_running($vmid, $conf); return ($running, $running); }
+our $active;
+sub __snapshot_freeze {
+    my ($class, $vmid, $unfreeze) = @_;
+    die "DCT replication freeze outside a replication job\n" unless $active && $active->{vmid} == $vmid;
+    helper($active->{node}, $unfreeze ? 'thaw' : 'freeze', $active->{id}, $active->{node}, '--lock-fd', $active->{fd});
+}
 
 my ($core_installed, $api_installed);
 sub hook_core {
@@ -78,12 +88,24 @@ sub hook_core {
         require PVE::VZDump::Docker;
         my $plugin = PVE::VZDump::Docker->new(undef);
         $plugin->{operation_action} = 'replication';
-        $plugin->lock_vm($job->{guest});
+        # A migration holds the DCT operation lock and lends it to its final sync.
+        my $inherited = $ENV{BETTERDOCKER_REPLICATION_LOCK_FD};
+        if (defined($inherited)) {
+            die "Invalid inherited DCT operation lock\n" unless $inherited =~ /\A([0-9]+)\z/;
+            open(my $lock, '>>&=', $1) or die "Cannot inherit DCT operation lock\n";
+            my $flags = fcntl($lock, F_GETFD, 0);
+            defined($flags) && defined(fcntl($lock, F_SETFD, $flags & ~FD_CLOEXEC))
+                or die "Cannot inherit DCT operation lock\n";
+            $plugin->{lock} = $lock;
+        } else {
+            $plugin->lock_vm($job->{guest});
+        }
         my $fd = fileno($plugin->{lock});
         local $^F = $fd > $^F ? $fd : $^F;
         my ($result, $error);
         eval {
             my $id = $plugin->identifier($job->{guest});
+            local $active = { vmid => $job->{guest}, id => $id, node => $plugin->{node}, fd => $fd };
             helper($plugin->{node}, 'check-runtime', $job->{target}) unless $job->{remove_job};
             helper($plugin->{node}, 'prepare', $id, $plugin->{node}, '--lock-fd', $fd) unless $job->{remove_job};
             my $record_sync = \&PVE::ReplicationState::record_sync_end;
@@ -100,7 +122,7 @@ sub hook_core {
             }
         };
         $error = $@;
-        eval { $plugin->unlock_vm($job->{guest}); };
+        eval { defined($inherited) ? delete($plugin->{lock}) : $plugin->unlock_vm($job->{guest}); };
         $error ||= $@;
         die $error if $error;
         return $result;

@@ -474,6 +474,9 @@ def restore(node):
             metadata = worker.METADATA / (path.parent.name + '.json')
             if path.parent.name not in deferred and metadata.exists() and read_json(metadata)['node'] == node:
                 worker.storage_mount(path.parent.name)
+            elif metadata.exists() and read_json(metadata).get('replication', {}).get('volumes'):
+                # A fenced former owner's disks are now native replication targets; pvesr must not receive into a mounted disk.
+                worker.storage_unmount(path.parent.name)
         for info in worker.summaries():
             if info['node'] == node:
                 if info.get('id') in deferred:

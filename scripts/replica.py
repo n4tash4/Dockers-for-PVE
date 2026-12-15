@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Complete, inactive DCT state volumes transported by native PVE replication."""
+"""Native PVE replication of DCT disks plus a small state volume with metadata and images."""
 import argparse
 import json
 import os
@@ -25,12 +25,14 @@ def ensure(identifier, node, lock_fd=None):
         info.pop('deployment', None)
         directory = worker.ROOT / identifier
         volume = record(identifier)
+        disk = worker.storage_config(identifier)
+        from dctlib.disks import records
+        managed = [disk, *records(disk).values()] if disk.get('volid') else []
+        if not managed or any(item.get('type') != 'zfspool' for item in managed):
+            raise ValueError('DCT replication requires managed ZFS data disks')
         if volume:
             inspected = worker.pve_storage(identifier, 'inspect', volid=volume['volid'])
         else:
-            disk = worker.storage_config(identifier)
-            if disk.get('type') != 'zfspool':
-                raise ValueError('DCT replication requires a managed ZFS data disk')
             inspected = worker.pve_storage(identifier, 'allocate', storage=disk['storage'], size_mib=256)
             volume = dict(inspected, node=node, vmid=info['vmid'], initialized=False)
             state.write(directory / 'replication.json', volume)
@@ -38,7 +40,11 @@ def ensure(identifier, node, lock_fd=None):
         if not volume.get('initialized'):
             worker.run(['mkfs.ext4', '-q', '-m', '0', inspected['path']])
         volume.pop('path', None)
-        volume.update(node=node, vmid=info['vmid'], initialized=True)
+        volumes = [item['volid'] for item in managed]
+        if volume.get('volumes') != volumes:
+            # A checkpoint that lacks any of these disks cannot recover the guest.
+            volume['targets'] = {}
+        volume.update(node=node, vmid=info['vmid'], initialized=True, volumes=volumes)
         state.write(directory / 'replication.json', volume)
         info['replication'] = volume
         worker.write_json(worker.METADATA / (identifier + '.json'), info)
@@ -55,40 +61,73 @@ def mount_volume(volid, point, readonly=False):
     worker.run(['mount', '-o', 'ro,noload,nodev,nosuid' if readonly else 'nodev,nosuid', path, str(point)])
 
 
+def frozen_points(identifier):
+    from dctlib.disks import records, source
+    return [worker.ROOT / identifier / 'storage-data', *[source(identifier, key) for key in records(worker.storage_config(identifier))]]
+
+
+def freeze(identifier, node, lock_fd=None):
+    """Freeze every managed filesystem so the pvesr snapshots share one clean point."""
+    with state.operation(identifier, 'replication', lock_fd):
+        frozen = []
+        try:
+            for point in frozen_points(worker.project_id(identifier)):
+                if os.path.ismount(point):
+                    worker.run(['fsfreeze', '-f', str(point)], capture_output=True)
+                    frozen.append(point)
+        except BaseException:
+            for point in frozen:
+                worker.run(['fsfreeze', '-u', str(point)], check=False, capture_output=True)
+            raise
+
+
+def thaw(identifier, node, lock_fd=None):
+    with state.operation(identifier, 'replication', lock_fd):
+        for point in frozen_points(worker.project_id(identifier)):
+            if os.path.ismount(point):
+                worker.run(['fsfreeze', '-u', str(point)], check=False, capture_output=True)
+
+
+def grow(identifier, node, volume, size):
+    with worker.locked(identifier):
+        # A resize that timed out may still have grown the zvol, so finish the filesystem grow instead of resizing again.
+        inspected = worker.pve_storage(identifier, 'inspect', volid=volume['volid'])
+        if inspected['size_mib'] < size:
+            inspected = worker.pve_storage(identifier, 'resize', volid=volume['volid'], size_mib=size)
+        size = max(size, inspected['size_mib'])
+        check = worker.run(['e2fsck', '-fp', inspected['path']], check=False, capture_output=True)
+        if check.returncode not in (0, 1):
+            raise ValueError('Replication state filesystem check failed')
+        worker.run(['resize2fs', inspected['path']], capture_output=True)
+        volume.update(size_mib=size)
+        state.write(worker.ROOT / identifier / 'replication.json', volume)
+        info = worker.detail(identifier, node); info.pop('deployment', None); info['replication'] = volume
+        worker.write_json(worker.METADATA / (identifier + '.json'), info)
+
+
 def prepare(identifier, node, lock_fd=None):
     if lock_fd is None:
         with worker.operation(identifier, 'replication') as lock:
             return prepare(identifier, node, lock.fileno())
     with state.operation(identifier, 'replication', lock_fd):
+        # An interrupted job can leave the disks frozen.
+        thaw(identifier, node, lock_fd)
         volume = ensure(identifier, node, lock_fd)
+        from dctlib import space
+        images = space.export_size(identifier)['image_bytes']
+        # New blobs are written before unreferenced ones are pruned, and ext4 metadata takes about 7%.
+        size = max(256, (2 * images + max(64 * 1048576, images // 4) + 1048575) // 1048576)
+        if size > volume['size_mib']:
+            grow(identifier, node, volume, size)
         with tempfile.TemporaryDirectory(prefix='replica-', dir=worker.ROOT.parent) as temporary:
             temporary = Path(temporary)
-            state.capture_state(identifier, node, temporary / 'state', lock_fd=lock_fd)
-            state.pack_state(temporary / 'state', temporary / 'state.tar')
-            tar_size = (temporary / 'state.tar').stat().st_size
-            # The old and new state.tar coexist until the rename, and ext4 metadata
-            # takes about 7% of the volume, so a fixed 64 MiB margin is not enough.
-            margin = max(64 * 1048576, tar_size // 4)
-            size = max(256, (2 * tar_size + margin + 1048575) // 1048576)
-            if size > volume['size_mib']:
-                with worker.locked(identifier):
-                    # A resize that timed out may still have grown the zvol, so finish the filesystem grow instead of resizing again.
-                    inspected = worker.pve_storage(identifier, 'inspect', volid=volume['volid'])
-                    if inspected['size_mib'] < size:
-                        inspected = worker.pve_storage(identifier, 'resize', volid=volume['volid'], size_mib=size)
-                    size = max(size, inspected['size_mib'])
-                    check = worker.run(['e2fsck', '-fp', inspected['path']], check=False, capture_output=True)
-                    if check.returncode not in (0, 1):
-                        raise ValueError('Replication state filesystem check failed')
-                    worker.run(['resize2fs', inspected['path']], capture_output=True)
-                    volume.update(size_mib=size)
-                    state.write(worker.ROOT / identifier / 'replication.json', volume)
-                    info = worker.detail(identifier, node); info.pop('deployment', None); info['replication'] = volume
-                    worker.write_json(worker.METADATA / (identifier + '.json'), info)
             point = temporary / 'mount'
             mount_volume(volume['volid'], point)
             try:
-                shutil.copyfile(temporary / 'state.tar', point / 'state.tar.new')
+                (point / 'state.tar').unlink(missing_ok=True)
+                state.capture_state(identifier, node, temporary / 'state', lock_fd=lock_fd, image_store=point / 'images')
+                worker.run(['tar', '--numeric-owner', '--xattrs', '--acls', '-cf', str(point / 'state.tar.new'),
+                            '-C', str(temporary / 'state'), '.'], timeout=3600)
                 os.chmod(point / 'state.tar.new', 0o600)
                 (point / 'state.tar.new').replace(point / 'state.tar')
                 os.sync()
@@ -108,9 +147,10 @@ def publish(identifier, node, target, jobid, timestamp, lock_fd=None):
         volume = record(identifier)
         snap = '__replicate_' + jobid + '_' + str(int(timestamp)) + '__'
         program = 'use PVE::Storage; use JSON; my $c=PVE::Storage::config(); print encode_json(PVE::Storage::volume_snapshot_info($c,$ARGV[0])->{$ARGV[1]} // die "Replication snapshot missing\\n");'
-        snapshot = json.loads(worker.capture(['perl', '-e', program, volume['volid'], snap]))
+        guids = {volid: str(json.loads(worker.capture(['perl', '-e', program, volid, snap]))['id'])
+                 for volid in [volume['volid'], *volume['volumes']]}
         volume.setdefault('targets', {})[target] = {'jobid': jobid, 'last_sync': int(timestamp),
-                                                   'snapshot': snap, 'guid': snapshot['id']}
+                                                   'snapshot': snap, 'guids': guids}
         state.write(worker.ROOT / identifier / 'replication.json', volume)
         info['replication'] = volume
         worker.write_json(worker.METADATA / (identifier + '.json'), info)
@@ -147,6 +187,37 @@ def recovery_source(volid, snapshot, guid):
     return path.removeprefix('/dev/zvol/')
 
 
+def checkpoint(volume, target):
+    """Return the newest pvesr checkpoint on target after proving every replicated disk holds it."""
+    selected = volume.get('targets', {}).get(target)
+    volids = [volume['volid'], *volume.get('volumes', [])]
+    if not selected or not volume.get('volumes') or sorted(selected.get('guids', {})) != sorted(volids):
+        raise ValueError('No successful complete DCT replica on the recovery node')
+    for volid in volids:
+        recovery_source(volid, selected['snapshot'], selected['guids'][volid])
+    return selected
+
+
+def rollback(volume, selected):
+    program = ('use PVE::Storage; my $c=PVE::Storage::config(); '
+               'PVE::Storage::volume_snapshot_rollback($c,$ARGV[0],$ARGV[1]);')
+    for volid in volume['volumes']:
+        recovery_source(volid, selected['snapshot'], selected['guids'][volid])
+        worker.run(['perl', '-e', program, volid, selected['snapshot']], timeout=600)
+
+
+def synchronize(vmid, target, lock_fd):
+    """Run the native job to target now, lending the held DCT operation lock to the job."""
+    program = ('use PVE::ReplicationConfig; use PVE::Replication; '
+               'my $job=PVE::ReplicationConfig::find_local_replication_job(PVE::ReplicationConfig->new(),$ARGV[0],$ARGV[1]) '
+               '// die "No replication job to the migration target\\n"; '
+               'die "The replication job to the migration target is disabled\\n" if $job->{disable}; '
+               'my $now=time(); PVE::Replication::run_replication("PVE::BetterDocker::Replication",$job,$now,$now,sub { print STDERR "$_[0]\\n"; });')
+    from dctlib.process import PATH
+    worker.run(['perl', '-e', program, str(int(vmid)), target], pass_fds=(lock_fd,), timeout=86400,
+               env={'PATH': PATH, 'HOME': '/root', 'BETTERDOCKER_REPLICATION_LOCK_FD': str(lock_fd)})
+
+
 def export(volid, destination, snapshot, guid):
     destination = Path(destination)
     if destination.exists():
@@ -167,12 +238,16 @@ def export(volid, destination, snapshot, guid):
             worker.run(['udevadm', 'settle'])
             worker.run(['mount', '-o', 'ro,noload,nodev,nosuid', '/dev/zvol/' + clone, str(point)])
             try:
-                state.unpack_state(point / 'state.tar', Path(temporary) / 'checked')
+                from dctlib import image_store
                 with tempfile.NamedTemporaryFile(dir=destination.parent, prefix='.dct-recovery-') as output:
                     with (point / 'state.tar').open('rb') as source:
                         shutil.copyfileobj(source, output)
                     output.flush()
+                    with (Path(temporary) / 'images.tar').open('wb') as images:
+                        image_store.archive(point / 'images', images)
+                    worker.run(['tar', '--append', '-f', output.name, '-C', temporary, 'images.tar'], timeout=86400)
                     os.fsync(output.fileno())
+                    state.unpack_state(Path(output.name), Path(temporary) / 'checked')
                     os.link(output.name, destination)
             finally:
                 worker.run(['umount', str(point)])
@@ -189,7 +264,7 @@ def main():
     if os.geteuid():
         raise SystemExit('Root required')
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('ensure', 'prepare', 'publish', 'cleanup', 'export', 'check-runtime'))
+    parser.add_argument('action', choices=('ensure', 'prepare', 'publish', 'cleanup', 'freeze', 'thaw', 'export', 'check-runtime'))
     parser.add_argument('values', nargs='+')
     parser.add_argument('--lock-fd', type=int)
     args = parser.parse_args()

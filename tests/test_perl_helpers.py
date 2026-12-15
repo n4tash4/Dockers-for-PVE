@@ -45,10 +45,30 @@ for my $case (['running', 1], ['partial', 1], ['stopped', 0], [undef, 0]) {
  my $conf = { status => $case->[0] };
  my $running = Guest->__snapshot_check_running(100, $conf);
  my ($freeze_running, $freeze_needed) = Guest->__snapshot_check_freeze_needed(100, $conf, 0);
- die "unexpected running state" unless $running == $case->[1] && $freeze_running == $case->[1] && $freeze_needed == 0;
+ die "unexpected running state" unless $running == $case->[1] && $freeze_running == $case->[1] && $freeze_needed == $case->[1];
 }
 '''
         subprocess.run(['perl', '-e', program], check=True)
+    def test_replicated_volumes_include_every_managed_data_disk(self):
+        source = (ROOT / 'backend/PVE/BetterDocker/Replication.pm').read_text()
+        sub = re.search(r'^sub get_replicatable_volumes \{.*?^\}', source, re.M | re.S).group()
+        program = r'''
+use strict; use warnings;
+package PVE::Storage;
+sub parse_volume_id { my ($sid, $name) = split(/:/, $_[0], 2); return ($sid, $name); }
+sub parse_volname { my ($owner) = $_[1] =~ /vm-([0-9]+)-disk/; return (undef, undef, $owner, undef, undef, 0, 'raw'); }
+sub storage_config { return { type => 'zfspool' }; }
+sub volume_has_feature { return 1; }
+package Guest;
+sub helper { die "unexpected helper call"; }
+''' + sub + r'''
+package main;
+my $conf = { node => 'pve', replication => { volid => 'zfs:vm-100-disk-1', volumes => ['zfs:vm-100-disk-0', 'zfs:vm-100-disk-2'] } };
+my $volumes = Guest->get_replicatable_volumes({}, 100, $conf, 0);
+print join(',', sort keys %$volumes);
+'''
+        result = subprocess.run(['perl', '-e', program], check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout, 'zfs:vm-100-disk-0,zfs:vm-100-disk-1,zfs:vm-100-disk-2')
     def test_replication_status_schema_accepts_docker_guests(self):
         source = (ROOT / 'backend/PVE/BetterDocker/Replication.pm').read_text()
         hook = re.search(r'^sub hook_api \{.*?^\}', source, re.M | re.S).group()

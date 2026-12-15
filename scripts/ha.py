@@ -62,12 +62,7 @@ def release(identifier, node):
 
 
 def checkpoint(current, target):
-    volume = current.get('replication', {})
-    selected = volume.get('targets', {}).get(target)
-    if not selected:
-        raise ValueError('No successful complete DCT replica on the recovery node')
-    replica.recovery_source(volume['volid'], selected['snapshot'], selected['guid'])
-    return selected
+    return replica.checkpoint(current.get('replication', {}), target)
 
 
 def check_recovery(identifier, target):
@@ -97,7 +92,8 @@ def recover_guest(identifier, node):
         with tempfile.TemporaryDirectory(prefix='ha-recovery-', dir=worker.ROOT.parent) as temporary:
             folder = Path(temporary)
             archive = folder / 'state.tar'
-            replica.export(current['replication']['volid'], archive, selected['snapshot'], selected['guid'])
+            volid = current['replication']['volid']
+            replica.export(volid, archive, selected['snapshot'], selected['guids'][volid])
             state.unpack_state(archive, folder / 'state')
             # A fenced former owner can retain a stopped copy from an older generation.
             if (worker.ROOT / identifier).exists():
@@ -106,6 +102,7 @@ def recover_guest(identifier, node):
                 with worker.locked(identifier):
                     transfer.clean_local(identifier, current)
             state.write(journal, {'token': recovery['token']})
+            replica.rollback(current['replication'], selected)
             # The storage bridge accepts private metadata only in the transfer root.
             private = worker.ROOT.parent / 'transfers' / uuid.uuid4().hex
             private.mkdir(mode=0o700, parents=True)
@@ -113,7 +110,7 @@ def recover_guest(identifier, node):
                 with transfer.private_metadata(private, current):
                     restored = state.restore_state(folder / 'state', identifier, node,
                         {key: current[key] for key in ('name', 'bridge', 'address', 'cidr', 'hwaddr', 'mtu') if key in current},
-                        current['replication']['storage'], lock_fd=lock.fileno(), live_firewall=current.get('firewall', 0))
+                        current['replication']['storage'], lock_fd=lock.fileno(), live_firewall=current.get('firewall', 0), replicated=True)
             finally:
                 shutil.rmtree(private)
             volume = dict(current['replication'], node=node)

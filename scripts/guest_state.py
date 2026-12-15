@@ -119,6 +119,18 @@ def owned_mounts(identifier, containers):
     return mounts
 
 
+def replicated_mounts(identifier, mounts):
+    """Replicated application data stays on the managed ZFS disks that pvesr sends natively."""
+    from dctlib.disks import records, source
+    settings = worker.storage_config(identifier)
+    if not settings.get('volid'):
+        raise ValueError('DCT replication requires a managed data disk')
+    managed = [worker.ROOT / identifier / 'storage-data', *[source(identifier, key) for key in records(settings)]]
+    if any(not any(Path(mount['source']).is_relative_to(point) for point in managed) for mount in mounts):
+        raise ValueError('DCT replication requires all application data on its managed disks')
+    return []
+
+
 def cleanup_capture(identifier, resume=True):
     path = journal_path(identifier)
     if not path.exists():
@@ -204,7 +216,7 @@ def check_portable_networks(runtime):
 
 @bounded
 @temporary(capture_paths)
-def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_journal=False, digest=None, backup_mode=False, copy_operation=None, copy_storage=''):
+def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_journal=False, digest=None, backup_mode=False, copy_operation=None, copy_storage='', image_store=None):
     folder = Path(folder)
     with operation(identifier, 'backup', lock_fd), worker.locked(identifier):
         from dctlib.service_recreate import recover as recover_settings
@@ -229,6 +241,8 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
         if len(containers) != expected or any(counts[s] != value.get('deploy', {}).get('replicas', 1) for s, value in runtime['services'].items()):
             raise ValueError('Deploy all DCT instances before creating a backup or clone')
         mounts = owned_mounts(identifier, containers)
+        if image_store:
+            mounts = replicated_mounts(identifier, mounts)
         if backup_mode:
             from dctlib.disks import records, source
             excluded = {source(identifier, key) for key, disk in records(worker.storage_config(identifier)).items() if not disk.get('backup', True)}
@@ -295,9 +309,14 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                 state['paused'] = []
             write(path, state)
             from dctlib.images import saved_images
-            worker.run(['docker', 'image', 'save', '-o', str(folder / 'images.tar'), *state['tags'], *saved_images(worker.ROOT / identifier)], timeout=86400)
+            images = [*state['tags'], *saved_images(worker.ROOT / identifier)]
+            if image_store:
+                from dctlib import image_store as store
+                store.store(images, image_store)
+            else:
+                worker.run(['docker', 'image', 'save', '-o', str(folder / 'images.tar'), *images], timeout=86400)
+                os.chmod(folder / 'images.tar', 0o600)
             preservation(identifier)
-            os.chmod(folder / 'images.tar', 0o600)
             write(folder / 'containers.json', containers)
             if worker.node_runtime.load().rootless:
                 for network in networks:
@@ -306,7 +325,10 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
             selected = worker.node_runtime.load()
             write(folder / 'manifest.json', {'version': 2 if selected.rootless else 1, 'runtime': selected.identity(), 'kind': 'dct-state', 'id': identifier,
                   'vmid': int(info['vmid']), 'name': info['name'], 'created': int(time.time()), 'mounts': mounts})
-            write(folder / 'checksums.json', worker.snapshot_digest(folder))
+            checksums = worker.snapshot_digest(folder)
+            if image_store:
+                checksums['images.tar'] = store.digest(image_store)
+            write(folder / 'checksums.json', checksums)
         finally:
             if keep_journal:
                 # Native vzdump owns stop/resume recovery until its cleanup phase.
@@ -558,7 +580,7 @@ def restore_request(request, saved_info, overrides, identifier, source_id, vmid)
 
 
 @bounded
-def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None, template=False, trusted_hook=False, live_firewall=None, linked=False):
+def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None, template=False, trusted_hook=False, live_firewall=None, linked=False, replicated=False):
     folder = Path(folder)
     manifest = check_state(folder)
     from dctlib import hardening
@@ -603,7 +625,7 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
         if project.exists() or metadata_path.exists():
             raise ValueError('Restore requires a new DCT; existing deployment was not changed')
         from dctlib import space
-        space.restore(identifier, folder, storage)
+        space.restore(identifier, folder, storage, existing=replicated)
         vmid = next((number for number, owner in worker.reserved_ids().items() if owner['id'] == identifier and owner['node'] == node), None)
         if not vmid:
             raise ValueError('Reserve the destination DCT ID before restoring')
@@ -663,7 +685,15 @@ def restore_state(folder, identifier, node, overrides, storage='', lock_fd=None,
             worker.write_json(metadata_path, info)
             (project / 'pending-network.json').unlink(missing_ok=True)
             saved_disk = folder / 'configuration' / 'storage.json'
-            if saved_disk.exists():
+            if replicated:
+                # The replicated zvols are already rolled back to the selected checkpoint.
+                disk = read(saved_disk)
+                allocated = dict(disk, vmid=vmid, node=node, unused=[], mapping={k.replace(str(worker.ROOT / manifest['id']), str(project)): remap_source(v) for k, v in disk.get('mapping', {}).items()})
+                state['adopted'] = True; write(journal, state)
+                write(project / 'storage.json', allocated)
+                worker.storage_mount(identifier)
+                worker.storage_unit(identifier, allocated)
+            elif saved_disk.exists():
                 disk = read(saved_disk)
                 allocation = {'storage': storage or disk.get('storage', 'local-lvm'), 'size_mib': disk['size_mib']}
                 if linked:
@@ -872,10 +902,11 @@ def cleanup_import(identifier, keep_reservation=False):
         worker.remove_network(read(path))
         if worker.storage_config(identifier) or (worker.ROOT / identifier / 'allocated-volume.json').exists():
             worker.storage_unmount(identifier)
-            volid = state.get('volid') or read(worker.ROOT / identifier / 'allocated-volume.json')['volid']
-            worker.pve_storage(identifier,'free',volid=volid)
-            for extra in state.get('extra_volumes', []):
-                worker.pve_storage(identifier, 'free', volid=extra)
+            if not state.get('adopted'):
+                volid = state.get('volid') or read(worker.ROOT / identifier / 'allocated-volume.json')['volid']
+                worker.pve_storage(identifier,'free',volid=volid)
+                for extra in state.get('extra_volumes', []):
+                    worker.pve_storage(identifier, 'free', volid=extra)
         unit=worker.capture(['systemd-escape','--path','--suffix=mount',str(worker.ROOT / identifier / 'storage-data')]).strip()
         worker.run(['systemctl','disable',unit],check=False,capture_output=True)
         (Path('/etc/systemd/system') / unit).unlink(missing_ok=True)

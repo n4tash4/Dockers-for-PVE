@@ -118,14 +118,13 @@ def prepare(token, identifier, source, storage):
     worker.node_runtime.assert_compatible({'mode': current.get('runtime_mode', 'rootful'), 'count': 65536})
     if current['node'] != source or current.get('migration') != token:
         raise ValueError('DCT migration ownership changed')
-    state.unpack_state(folder / 'state.tar', folder / 'state', history=True)
     volume = current.get('replication')
     if volume:
         import replica
-        selected = volume.get('targets', {}).get(worker.current_node())
-        if not selected:
-            raise ValueError('Replicated DCT migration requires a successful replica on the destination')
-        replica.recovery_source(volume['volid'], selected['snapshot'], selected['guid'])
+        selected = replica.checkpoint(volume, worker.current_node())
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        replica.export(volume['volid'], folder / 'state.tar', selected['snapshot'], selected['guids'][volume['volid']])
+    state.unpack_state(folder / 'state.tar', folder / 'state', history=True)
     with worker.operation(identifier, 'migration-prepare') as lock, private_metadata(folder, current):
         # A fenced former HA owner can retain its stopped local copy. Reclaim
         # only that enrolled copy after validating the incoming ownership above.
@@ -136,8 +135,10 @@ def prepare(token, identifier, source, storage):
             state.write(path, local)
             clean_local(identifier, local)
             path.unlink()
+        if volume:
+            replica.rollback(volume, selected)
         state.restore_state(folder / 'state', identifier, worker.current_node(),
-                            {key: current[key] for key in ('name', 'bridge', 'address', 'cidr', 'ipv4mode', 'hwaddr', 'mtu', 'interfaces') if key in current}, storage, lock_fd=lock.fileno(), live_firewall=current.get('firewall', 0))
+                            {key: current[key] for key in ('name', 'bridge', 'address', 'cidr', 'ipv4mode', 'hwaddr', 'mtu', 'interfaces') if key in current}, storage, lock_fd=lock.fileno(), live_firewall=current.get('firewall', 0), replicated=bool(volume))
         provisional = state.read(worker.METADATA / (identifier + '.json'))
         state.write(folder / 'ready.json', {'id': identifier, 'source': source, 'info': provisional})
         history.restore(identifier, worker.current_node(), folder / 'state')
@@ -193,8 +194,11 @@ def clean_local(identifier, info):
     if disk:
         worker.storage_unmount(identifier)
         from dctlib.disks import volume_ids
+        # Replicated disks stay as the native job's target copy, as PVE keeps them for VMs.
+        replicated = set(info.get('replication', {}).get('volumes', []))
         for volid in volume_ids(disk):
-            worker.pve_storage(identifier, 'free', volid=volid)
+            if volid not in replicated:
+                worker.pve_storage(identifier, 'free', volid=volid)
     unit = worker.capture(['systemd-escape','--path','--suffix=mount',str(worker.ROOT / identifier / 'storage-data')]).strip()
     worker.run(['systemctl','disable',unit],check=False,capture_output=True)
     (Path('/etc/systemd/system') / unit).unlink(missing_ok=True)
@@ -395,9 +399,26 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
             active = worker.active_network_instances(identifier)
             if active and not restart:
                 raise ValueError('Running DCT migration requires restart=1')
-            if info.get('replication') and target not in info['replication'].get('targets', {}):
+            replicated = bool(info.get('replication'))
+            if replicated and target not in info['replication'].get('targets', {}):
                 raise ValueError('Replicated DCT migration requires a successful replica on the destination')
+            if replicated and any(worker.snapshot_root(identifier).glob('*/manifest.json')):
+                raise ValueError('Replicated DCT migration does not include snapshot history')
             worker.project_limits.preflight(identifier)
+        if replicated:
+            # The destination starts from the native checkpoint, so take it after the guest stopped.
+            try:
+                if active:
+                    worker.action(identifier, node, 'shutdown', timeout)
+                import replica
+                replica.synchronize(info['vmid'], target, lock.fileno())
+            except BaseException:
+                if active:
+                    resume_instances(identifier, active)
+                raise
+        with worker.locked(identifier):
+            if replicated:
+                info = worker.detail(identifier, node)
             token = uuid.uuid4().hex
             spec = space.export_size(identifier, history=True)
             space.claim(space.source_targets(identifier, directory(token), history=True), identifier)
@@ -415,21 +436,23 @@ def migrate(identifier, node, target, storage, digest=None, restart=0, timeout=1
                 worker.run(['docker','update','--restart=no',*[c['id'] for c in records]],capture_output=True)
         committed = False
         try:
-            if active:
+            if active and not replicated:
                 worker.action(identifier, node, 'shutdown', timeout)
-            state.capture_state(identifier, node, folder / 'state', lock_fd=lock.fileno())
-            history.capture(identifier, folder / 'state')
-            state.pack_state(folder / 'state', folder / 'state.tar')
-            spec['state_bytes'] = max(spec['state_bytes'], space.retention.tree_bytes(folder / 'state'), (folder / 'state.tar').stat().st_size)
-            spec['image_bytes'] = max(spec['image_bytes'], (folder / 'state/images.tar').stat().st_size)
-            destination_space.update(spec)
+            if not replicated:
+                state.capture_state(identifier, node, folder / 'state', lock_fd=lock.fileno())
+                history.capture(identifier, folder / 'state')
+                state.pack_state(folder / 'state', folder / 'state.tar')
+                spec['state_bytes'] = max(spec['state_bytes'], space.retention.tree_bytes(folder / 'state'), (folder / 'state.tar').stat().st_size)
+                spec['image_bytes'] = max(spec['image_bytes'], (folder / 'state/images.tar').stat().st_size)
+                destination_space.update(spec)
             with worker.locked(identifier):
                 worker.remove_network(info)
-            with (folder / 'state.tar').open('rb') as archive:
-                from dctlib.transfer_io import bandwidth, send
-                source_storage = worker.storage_config(identifier).get('storage')
-                send(ssh_command(target) + [shlex.join([HELPER, 'receive', token])], archive,
-                     bandwidth('migration', [source_storage, storage]))
+            if not replicated:
+                with (folder / 'state.tar').open('rb') as archive:
+                    from dctlib.transfer_io import bandwidth, send
+                    source_storage = worker.storage_config(identifier).get('storage')
+                    send(ssh_command(target) + [shlex.join([HELPER, 'receive', token])], archive,
+                         bandwidth('migration', [source_storage, storage]))
             destination = json.loads(remote(target, 'prepare', token, identifier, node, storage))
             commit(identifier,node,target,token,destination)
             committed = True

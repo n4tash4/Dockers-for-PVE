@@ -152,6 +152,34 @@ class PortableStateTests(unittest.TestCase):
                 state.unpack_state(archive, Path(temporary) / 'target', history=True)
             run.assert_not_called()
 
+    def test_replicated_state_requires_application_data_on_managed_disks(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0', 'additional': {'mp1': {}}}):
+            base = worker.ROOT / ID
+            managed = [{'source': str(base / 'storage-data')}, {'source': str(base / 'mount-mp1' / 'logs')}]
+            self.assertEqual(state.replicated_mounts(ID, managed), [])
+            with self.assertRaisesRegex(ValueError, 'all application data on its managed disks'):
+                state.replicated_mounts(ID, managed + [{'source': str(base / 'files')}])
+
+    def test_failed_replicated_restore_keeps_the_replica_disks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'; (root / ID).mkdir(parents=True)
+            metadata = Path(temporary) / 'metadata'; metadata.mkdir()
+            imports = root.parent / 'imports'; imports.mkdir()
+            state.write(imports / (ID + '.json'), {'id': ID, 'phase': 'allocating', 'containers': [], 'volumes': [],
+                                                   'networks': [], 'images': [], 'source': ID, 'adopted': True})
+            state.write(metadata / (ID + '.json'), {'id': ID})
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch('dctlib.recovery.require_docker'), patch.object(worker, 'container_records', return_value=[]), \
+                    patch.object(worker, 'remove_network'), patch.object(worker, 'release_id'), \
+                    patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0'}), \
+                    patch.object(worker, 'storage_unmount') as unmount, patch.object(worker, 'pve_storage') as storage, \
+                    patch.object(worker, 'capture', return_value='unit.mount'), patch.object(worker, 'run'):
+                state.cleanup_import(ID)
+            unmount.assert_called_once_with(ID)
+            storage.assert_not_called()
+            self.assertFalse((root / ID).exists())
+
     def test_backup_rejects_external_read_only_bind_mounts_too(self):
         with tempfile.TemporaryDirectory() as temporary:
             outside = Path(temporary) / 'outside'; outside.mkdir()

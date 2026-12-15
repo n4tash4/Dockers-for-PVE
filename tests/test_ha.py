@@ -40,6 +40,21 @@ class HATests(unittest.TestCase):
                 worker.restore('pve')
                 address.assert_called_once_with(ordinary, wait=False)
 
+    def test_boot_unmounts_disks_of_a_copy_that_now_receives_native_replication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'; (root / ID).mkdir(parents=True)
+            metadata = Path(temporary) / 'metadata'; metadata.mkdir()
+            (root / ID / 'storage.json').write_text('{}')
+            state.write(metadata / (ID + '.json'), {'id': ID, 'node': 'other',
+                                                    'replication': {'volid': 'zfs:vm-100-disk-1', 'volumes': ['zfs:vm-100-disk-0']}})
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
+                    patch.object(worker, 'summaries', return_value=[]), \
+                    patch.object(worker, 'storage_mount') as mount, patch.object(worker, 'storage_unmount') as unmount:
+                worker.restore('pve')
+            mount.assert_not_called()
+            unmount.assert_called_once_with(ID)
+
     def test_status_refresh_does_not_create_an_unowned_recovery_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'projects'
@@ -93,7 +108,8 @@ class HATests(unittest.TestCase):
 
     def test_mismatched_recovery_guid_prevents_import_or_cleanup(self):
         current = {'node': 'pve', 'ha_recovery': {'source': 'other', 'token': 'token'},
-                   'replication': {'volid': 'zfs:vm-100-disk-1', 'targets': {'pve': {'snapshot': 'snap', 'guid': '1'}}}}
+                   'replication': {'volid': 'zfs:vm-100-disk-1', 'volumes': ['zfs:vm-100-disk-0'],
+                                   'targets': {'pve': {'snapshot': 'snap', 'guids': {'zfs:vm-100-disk-1': '1', 'zfs:vm-100-disk-0': '2'}}}}}
         with patch.object(ha, 'info', return_value=current), patch.object(worker, 'current_node', return_value='pve'), \
                 patch.object(worker, 'operation', side_effect=lambda *a, **kw: contextlib.nullcontext()), \
                 patch.object(replica, 'recovery_source', side_effect=ValueError('GUID mismatch')), \
@@ -120,15 +136,15 @@ class HATests(unittest.TestCase):
         current = {'id': ID, 'vmid': 100, 'node': 'pve', 'name': 'app', 'bridge': 'vmbr0',
                    'address': '10.0.0.10', 'cidr': '10.0.0.10/24', 'firewall': 1,
                    'ha_recovery': {'source': 'other', 'token': 'token'},
-                   'replication': {'volid': 'zfs:vm-100-disk-1', 'storage': 'zfs',
-                                   'targets': {'pve': {'snapshot': 'snap', 'guid': '1'}}}}
+                   'replication': {'volid': 'zfs:vm-100-disk-1', 'storage': 'zfs', 'volumes': ['zfs:vm-100-disk-0'],
+                                   'targets': {'pve': {'snapshot': 'snap', 'guids': {'zfs:vm-100-disk-1': '1', 'zfs:vm-100-disk-0': '2'}}}}}
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'projects'; root.mkdir()
             with tempfile.TemporaryFile() as lock, patch.object(worker, 'ROOT', root), \
                     patch.object(worker, 'operation', side_effect=lambda *a, **kw: contextlib.nullcontext(lock)), \
                     patch.object(worker, 'current_node', return_value='pve'), patch.object(ha, 'info', return_value=current), \
                     patch.object(ha, 'checkpoint', return_value=current['replication']['targets']['pve']), \
-                    patch.object(replica, 'export'), patch.object(state, 'unpack_state'), \
+                    patch.object(replica, 'export'), patch.object(state, 'unpack_state'), patch.object(replica, 'rollback') as rollback, \
                     patch.object(state, 'restore_state') as restore, patch.object(ha, 'switch_jobs') as switch, \
                     patch.object(ha, 'publish') as publish, patch.object(worker, 'container_records', return_value=[]):
                 order = []
@@ -137,18 +153,21 @@ class HATests(unittest.TestCase):
                     self.assertRegex(str(worker.METADATA), r'/transfers/[0-9a-f]{32}/metadata$')
                     return {'id': ID, 'node': 'pve', 'vmid': 100}
                 restore.side_effect = restored
+                rollback.side_effect = lambda *args: order.append('rollback')
                 switch.side_effect = lambda *args: order.append('switch')
                 publish.side_effect = lambda *args: order.append('publish')
                 ha.recover_guest(ID, 'pve')
-                self.assertEqual(order, ['restore', 'switch', 'publish'])
+                self.assertEqual(order, ['rollback', 'restore', 'switch', 'publish'])
+                self.assertEqual(rollback.call_args.args, (current['replication'], current['replication']['targets']['pve']))
                 self.assertEqual(restore.call_args.kwargs['live_firewall'], 1)
+                self.assertTrue(restore.call_args.kwargs['replicated'])
                 self.assertTrue((root / ID / 'ha.json').exists())
                 self.assertTrue((root.parent / 'restart-paused' / (ID + '.json')).exists())
                 self.assertEqual(list((root.parent / 'transfers').iterdir()), [])
                 self.assertFalse((root.parent / 'ha-recoveries' / (ID + '.json')).exists())
                 result = publish.call_args.args[2]
                 self.assertNotIn('pve', result['replication']['targets'])
-                self.assertEqual(result['replication']['targets']['other']['guid'], '1')
+                self.assertEqual(result['replication']['targets']['other']['guids']['zfs:vm-100-disk-0'], '2')
                 self.assertNotIn('ha_recovery', result)
 
     def test_ha_waits_for_existing_kernel_operation_lock(self):

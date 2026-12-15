@@ -60,6 +60,16 @@ class TransferTests(unittest.TestCase):
                 transfer.clean_local(ID, {'id': ID})
             run.assert_not_called()
 
+    def test_cleanup_keeps_disks_that_are_native_replication_targets(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(worker, 'container_records', return_value=[]), patch('dctlib.recovery.require_docker'), \
+                patch.object(worker, 'capture', return_value=''), patch.object(worker, 'run'), \
+                patch.object(worker, 'remove_network'), patch.object(transfer.history, 'remove'), \
+                patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0', 'unused': ['zfs:vm-100-disk-3']}), \
+                patch.object(worker, 'storage_unmount'), patch.object(worker, 'pve_storage') as storage:
+            transfer.clean_local(ID, {'id': ID, 'replication': {'volid': 'zfs:vm-100-disk-1', 'volumes': ['zfs:vm-100-disk-0']}})
+        self.assertEqual([call.kwargs['volid'] for call in storage.call_args_list], ['zfs:vm-100-disk-3'])
+
     def test_pending_endpoint_cannot_be_silently_discarded_by_migration(self):
         with patch.object(worker, 'operation'), patch.object(worker, 'locked'), \
              patch.object(worker, 'detail', return_value={'id':ID,'node':'source'}), \

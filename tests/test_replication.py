@@ -1,6 +1,8 @@
 """DCT replication must keep the last state intact and recover interrupted allocation."""
 import contextlib
 import importlib.util
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -9,7 +11,7 @@ from unittest.mock import patch
 
 from test_worker import worker
 from test_guest_state import state
-
+from dctlib import space
 spec = importlib.util.spec_from_file_location('replica', Path(__file__).resolve().parents[1] / 'scripts/replica.py')
 replica = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {'provision': worker, 'guest_state': state}):
@@ -30,7 +32,7 @@ class ReplicationTests(unittest.TestCase):
                     patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
                     patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
                     patch.object(worker, 'detail', return_value=info), \
-                    patch.object(worker, 'storage_config', return_value={'type': 'zfspool', 'storage': 'zfs'}), \
+                    patch.object(worker, 'storage_config', return_value={'type': 'zfspool', 'storage': 'zfs', 'volid': 'zfs:vm-100-disk-0'}), \
                     patch.object(worker, 'pve_storage', return_value=dict(volume)) as storage, \
                     patch.object(worker, 'run', side_effect=ValueError('format failed')):
                 # The storage bridge records allocation before returning the volume.
@@ -46,15 +48,95 @@ class ReplicationTests(unittest.TestCase):
                 self.assertEqual(result['volid'], volume['volid'])
                 self.assertNotIn('private-value', (metadata / (ID + '.json')).read_text())
 
-    def test_failed_capture_does_not_mount_or_replace_replication_state(self):
+    def test_failed_capture_publishes_no_state_and_unmounts(self):
+        import subprocess
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
-                patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1'}), \
+                patch.object(replica, 'thaw'), patch.object(space, 'export_size', return_value={'image_bytes': 0}), \
+                patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1', 'size_mib': 256}), \
                 patch.object(state, 'capture_state', side_effect=ValueError('external mount')), \
-                patch.object(replica, 'mount_volume') as mount:
+                patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
+                patch.object(worker, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             with self.assertRaisesRegex(ValueError, 'external mount'):
                 replica.prepare(ID, 'pve', 1)
-            mount.assert_not_called()
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ['umount'])
+
+    def test_sync_streams_images_into_the_volume_store_without_copying_data(self):
+        import subprocess
+        def tar(command, **kwargs):
+            if command[0] == 'tar':
+                Path(command[5]).write_bytes(b'metadata')
+            return subprocess.CompletedProcess([], 0)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                patch.object(replica, 'thaw') as thaw, patch.object(space, 'export_size', return_value={'image_bytes': 0}), \
+                patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1', 'size_mib': 256}), \
+                patch.object(state, 'capture_state') as capture, \
+                patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
+                patch.object(worker, 'run', side_effect=tar), patch.object(os, 'sync'):
+            replica.prepare(ID, 'pve', 1)
+            thaw.assert_called_once_with(ID, 'pve', 1)
+            store = capture.call_args.kwargs['image_store']
+            self.assertEqual((store.parent.name, store.name), ('mount', 'images'))
+
+    def test_volume_change_drops_checkpoints_and_records_every_data_disk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'
+            metadata = Path(temporary) / 'metadata'
+            metadata.mkdir(); (root / ID).mkdir(parents=True)
+            old = {'volid': 'zfs:vm-100-disk-1', 'size_mib': 256, 'initialized': True,
+                   'targets': {'other': {'snapshot': '__replicate_100-0_1__', 'guid': '1'}}}
+            (root / ID / 'replication.json').write_text(json.dumps(old))
+            disk = {'type': 'zfspool', 'storage': 'zfs', 'volid': 'zfs:vm-100-disk-0',
+                    'additional': {'mp1': {'type': 'zfspool', 'volid': 'zfs:vm-100-disk-2'}}}
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                    patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
+                    patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100}), \
+                    patch.object(worker, 'storage_config', return_value=disk), \
+                    patch.object(worker, 'pve_storage', return_value={'volid': old['volid'], 'path': '/dev/zvol/x', 'size_mib': 256}):
+                result = replica.ensure(ID, 'pve', 1)
+            self.assertEqual(result['volumes'], ['zfs:vm-100-disk-0', 'zfs:vm-100-disk-2'])
+            self.assertEqual(result['targets'], {})
+
+    def test_lvm_additional_disk_blocks_replication(self):
+        disk = {'type': 'zfspool', 'storage': 'zfs', 'volid': 'zfs:vm-100-disk-0',
+                'additional': {'mp1': {'type': 'lvmthin', 'volid': 'lvm:vm-100-disk-2'}}}
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
+                patch.object(worker, 'detail', return_value={'id': ID}), \
+                patch.object(worker, 'storage_config', return_value=disk), \
+                patch.object(worker, 'pve_storage') as storage:
+            with self.assertRaisesRegex(ValueError, 'managed ZFS data disks'):
+                replica.ensure(ID, 'pve', 1)
+            storage.assert_not_called()
+
+    def test_checkpoint_requires_every_replicated_disk(self):
+        volume = {'volid': 'zfs:vm-100-disk-1', 'volumes': ['zfs:vm-100-disk-0'],
+                  'targets': {'pve': {'snapshot': '__replicate_100-0_1__', 'guids': {'zfs:vm-100-disk-1': '1'}}}}
+        with patch.object(replica, 'recovery_source') as source:
+            with self.assertRaisesRegex(ValueError, 'No successful complete DCT replica'):
+                replica.checkpoint(volume, 'pve')
+            volume['targets']['pve']['guids']['zfs:vm-100-disk-0'] = '2'
+            self.assertEqual(replica.checkpoint(volume, 'pve'), volume['targets']['pve'])
+            self.assertEqual(sorted(call.args[0] for call in source.call_args_list), ['zfs:vm-100-disk-0', 'zfs:vm-100-disk-1'])
+
+    def test_freeze_failure_thaws_already_frozen_disks(self):
+        import subprocess
+        def freeze(command, **kwargs):
+            if command[:2] == ['fsfreeze', '-f'] and command[2].endswith('mount-mp1'):
+                raise subprocess.CalledProcessError(1, command)
+            return subprocess.CompletedProcess([], 0)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
+                patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0', 'additional': {'mp1': {}}}), \
+                patch.object(os.path, 'ismount', return_value=True), \
+                patch.object(worker, 'run', side_effect=freeze) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                replica.freeze(ID, 'pve', 1)
+            commands = [call.args[0][:2] + [Path(call.args[0][2]).name] for call in run.call_args_list]
+            self.assertEqual(commands, [['fsfreeze', '-f', 'storage-data'], ['fsfreeze', '-f', 'mount-mp1'], ['fsfreeze', '-u', 'storage-data']])
 
     def prepare_with_volume_size(self, actual_mib):
         import subprocess
@@ -67,17 +149,20 @@ class ReplicationTests(unittest.TestCase):
             def storage(identifier, action, **values):
                 size = values['size_mib'] if action == 'resize' else actual_mib
                 return {'volid': values['volid'], 'path': '/dev/zvol/test', 'size_mib': size}
-
+            def run_command(command, **kwargs):
+                if command[0] == 'tar':
+                    Path(command[5]).write_bytes(b'metadata')
+                return subprocess.CompletedProcess([], 0)
             with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
                     patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
                     patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
                     patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100}), \
-                    patch.object(replica, 'ensure', return_value=dict(recorded)), \
-                    patch.object(state, 'capture_state'), \
-                    patch.object(state, 'pack_state', side_effect=lambda source, tar: tar.write_bytes(b'x' * 1048576)), \
+                    patch.object(replica, 'ensure', return_value=dict(recorded)), patch.object(replica, 'thaw'), \
+                    patch.object(space, 'export_size', return_value={'image_bytes': 1048576}), \
+                    patch.object(state, 'capture_state'), patch.object(os, 'sync'), \
                     patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
                     patch.object(worker, 'pve_storage', side_effect=storage) as pve, \
-                    patch.object(worker, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                    patch.object(worker, 'run', side_effect=run_command) as run:
                 replica.prepare(ID, 'pve', 1)
                 record = replica.record(ID)
             commands = [call.args[0][0] for call in run.call_args_list]
@@ -100,7 +185,7 @@ class ReplicationTests(unittest.TestCase):
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
                 patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
                 patch.object(worker, 'detail', return_value={'id': ID}), \
-                patch.object(worker, 'storage_config', return_value={'type': 'lvmthin'}), \
+                patch.object(worker, 'storage_config', return_value={'type': 'lvmthin', 'volid': 'lvm:vm-100-disk-0'}), \
                 patch.object(worker, 'pve_storage') as storage:
             with self.assertRaisesRegex(ValueError, 'managed ZFS'):
                 replica.ensure(ID, 'pve', 1)
@@ -116,9 +201,14 @@ class ReplicationTests(unittest.TestCase):
 
     def test_export_cleanup_after_corrupt_archive_uses_snapshot_clone(self):
         import subprocess
+        from dctlib import image_store
+        def mounted(command, **kwargs):
+            if command[0] == 'mount':
+                (Path(command[-1]) / 'state.tar').write_bytes(b'metadata')
+            return subprocess.CompletedProcess([], 0)
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(replica, 'recovery_source', return_value='pool/vm-100-disk-1') as source, \
-                patch.object(worker, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+                patch.object(worker, 'run', side_effect=mounted) as run, patch.object(image_store, 'archive'), \
                 patch.object(state, 'unpack_state', side_effect=ValueError('corrupt archive')):
             destination = Path(temporary) / 'out'
             snap = '__replicate_100-0_123__'
