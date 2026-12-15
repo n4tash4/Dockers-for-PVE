@@ -75,10 +75,19 @@ sub check_running {
     my ($class, $haenv, $id) = @_;
     my $info = $class->config($id);
     return 0 if $info->{node} ne $haenv->nodename() || $info->{ha_recovery};
-    my $result = '';
-    PVE::Tools::run_command(['/usr/local/lib/betterdocker/ha.py', 'running', $info->{id}, $info->{node}],
-        outfunc => sub { $result .= $_[0]; });
-    return decode_json($result) ? 1 : 0;
+    my ($result, $stderr);
+    for my $attempt (1 .. 3) {
+        ($result, $stderr) = ('', '');
+        eval {
+            PVE::Tools::run_command(['/usr/local/lib/betterdocker/ha.py', 'running', $info->{id}, $info->{node}],
+                outfunc => sub { $result .= $_[0]; }, errfunc => sub { $stderr .= "$_[0]\n"; });
+        };
+        return decode_json($result) ? 1 : 0 unless $@;
+        sleep 1 if $attempt < 3;
+    }
+    # A failed probe must not put the service in error; HA probes again on its next cycle.
+    $haenv->log('warning', "DCT $id state probe failed, assuming running: " . ($stderr || $@));
+    return 1;
 }
 sub migrate {
     my ($class, $haenv, $id, $target, $online) = @_;

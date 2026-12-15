@@ -221,3 +221,24 @@ print 'PASS';
             result = subprocess.run(['perl', '-T', '-e', program, folder], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, 'PASS')
+    def test_health_probe_failure_is_retried_and_never_fatal(self):
+        source = (ROOT / 'backend/PVE/HA/Resources/Docker.pm').read_text()
+        sub = re.search(r'^sub check_running \{.*?^\}', source, re.M | re.S).group()
+        program = r'''
+use strict; use warnings;
+package PVE::Tools;
+our ($calls, $failures, $output) = (0, 0, 'true');
+sub run_command { my ($cmd, %o) = @_; $calls++; if ($calls <= $failures) { $o{errfunc}->("probe broke") if $o{errfunc}; die "exit code 1\n"; } $o{outfunc}->($output); }
+package Env; sub nodename { 'pve' } sub log { push @main::logs, [@_[1, 2]]; }
+package Guest; use JSON::PP qw(decode_json); sub config { { id => 'a' x 32, node => 'pve' } }
+''' + sub + r'''
+package main;
+our @logs;
+sub probe { ($PVE::Tools::calls, $PVE::Tools::failures, $PVE::Tools::output, @logs) = (0, @_, ()); return Guest->check_running(bless({}, 'Env'), 100); }
+print join(',', probe(2, 'true'), $PVE::Tools::calls, scalar(@logs)), ';';
+print join(',', probe(0, 'false'), $PVE::Tools::calls, scalar(@logs)), ';';
+print join(',', probe(99, 'true'), $PVE::Tools::calls, scalar(@logs), $logs[0][0], $logs[0][1] =~ /probe broke/ ? 'detail' : 'none');
+'''
+        result = subprocess.run(['perl', '-e', program], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '1,3,0;0,1,0;1,3,1,warning,detail')
