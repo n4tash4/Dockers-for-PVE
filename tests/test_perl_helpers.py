@@ -185,10 +185,14 @@ my $info;
 BLOCK
 print 'PASS';
 '''.replace('BLOCK', block)
-        for action, expected in (('free', 0), ('free-check', 0), ('inspect', 255)):
+        for action, expected in (('free', 0), ('free-check', 0), ('inspect', 1)):
             with self.subTest(action=action):
                 result = subprocess.run(['perl', '-e', program, action], capture_output=True, text=True)
-                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Wrong node', result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
     def test_cluster_ipc_preserves_ownership_checks_and_real_absence(self):
         source = (ROOT / 'backend/PVE/API2/BetterDocker.pm').read_text()
         function = re.search(r'^sub read_guest \{.*?^\}', source, re.M | re.S).group()
