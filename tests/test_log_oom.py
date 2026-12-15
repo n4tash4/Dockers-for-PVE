@@ -54,8 +54,10 @@ class LogOomTests(unittest.TestCase):
 
     def test_prepare_persists_defaults_for_both_roles_and_rejects_delegated_oom(self):
         from test_worker import BASE
+        from types import SimpleNamespace
+        missing = SimpleNamespace(returncode=1, stdout='', stderr='Error: No such image')
         for trusted in ('0', '1'):
-            with tempfile.TemporaryDirectory() as folder:
+            with tempfile.TemporaryDirectory() as folder, patch.object(worker, 'run', return_value=missing):
                 directory = Path(folder)
                 config = {'services': {'app': {'image': 'busybox'}}}
                 with patch('dctlib.parsing.parse', side_effect=lambda source, *args: copy.deepcopy(config) if args else yaml.safe_load(source)), patch.object(hardening, 'available'), patch('service_security.availability', return_value={'supported': True, 'profiles': ['betterdocker-default']}), patch.object(worker, 'capture', return_value=json.dumps(config)), \
