@@ -240,3 +240,19 @@ class HATests(unittest.TestCase):
             self.assertEqual(json.loads((directory / '.ha-compose.json').read_text()),
                              {'services': {'app': {'restart': 'no'}, 'db': {'restart': 'no'}}})
             self.assertEqual(json.loads((directory / 'compose.runtime.json').read_text()), runtime)
+
+    def test_running_probe_survives_container_removed_between_list_and_inspect(self):
+        import json
+        import subprocess
+        from types import SimpleNamespace
+        inspected = [{'Id': 'c1', 'Name': '/app', 'State': {'Status': 'running'}, 'Config': {'Image': 'img', 'Labels': {'betterdocker.id': ID}}}]
+        calls = []
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if args[1] == 'inspect':
+                if kwargs.get('check', True):
+                    raise subprocess.CalledProcessError(1, args, stderr='Error: No such object: c2')
+                return SimpleNamespace(returncode=1, stdout=json.dumps(inspected), stderr='Error: No such object: c2')
+            return SimpleNamespace(returncode=0, stdout='c1\nc2\n', stderr='')
+        with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary)), patch.object(worker, 'run', fake_run):
+            self.assertEqual([item['id'] for item in worker.container_records(ID)], ['c1'])

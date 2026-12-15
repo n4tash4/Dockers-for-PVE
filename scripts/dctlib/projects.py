@@ -390,7 +390,10 @@ def container_records(identifier):
     ids = capture(['docker', 'ps', '-aq', '--filter', 'label=betterdocker.id=' + identifier]).split()
     if not ids:
         return []
-    inspected = json.loads(capture(['docker', 'inspect', *ids]))
+    result = run(['docker', 'inspect', *ids], capture_output=True, check=False)
+    if result.returncode and 'no such' not in (result.stderr or '').lower():
+        raise ValueError('docker inspect failed: ' + (result.stderr or '').strip())
+    inspected = json.loads(result.stdout or '[]')
     recovery = ROOT / identifier / 'settings-transaction.json'
     backups = {}
     if recovery.exists():

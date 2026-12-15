@@ -78,11 +78,12 @@ sub check_running {
     my ($result, $stderr);
     for my $attempt (1 .. 3) {
         ($result, $stderr) = ('', '');
-        eval {
+        my $running = eval {
             PVE::Tools::run_command(['/usr/local/lib/betterdocker/ha.py', 'running', $info->{id}, $info->{node}],
                 outfunc => sub { $result .= $_[0]; }, errfunc => sub { $stderr .= "$_[0]\n"; });
+            decode_json($result) ? 1 : 0;
         };
-        return decode_json($result) ? 1 : 0 unless $@;
+        return $running unless $@;
         sleep 1 if $attempt < 3;
     }
     # A failed probe must not put the service in error; HA probes again on its next cycle.

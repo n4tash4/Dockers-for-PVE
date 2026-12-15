@@ -237,8 +237,9 @@ our @logs;
 sub probe { ($PVE::Tools::calls, $PVE::Tools::failures, $PVE::Tools::output, @logs) = (0, @_, ()); return Guest->check_running(bless({}, 'Env'), 100); }
 print join(',', probe(2, 'true'), $PVE::Tools::calls, scalar(@logs)), ';';
 print join(',', probe(0, 'false'), $PVE::Tools::calls, scalar(@logs)), ';';
+print join(',', probe(0, ''), $PVE::Tools::calls, scalar(@logs)), ';';
 print join(',', probe(99, 'true'), $PVE::Tools::calls, scalar(@logs), $logs[0][0], $logs[0][1] =~ /probe broke/ ? 'detail' : 'none');
 '''
         result = subprocess.run(['perl', '-e', program], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, '1,3,0;0,1,0;1,3,1,warning,detail')
+        self.assertEqual(result.stdout, '1,3,0;0,1,0;1,3,1;1,3,1,warning,detail')
