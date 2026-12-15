@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 import tempfile
 import subprocess
@@ -67,6 +68,26 @@ die 'missing readable collision error' unless $@ =~ /DCT 101 already exists/;
 '''
             subprocess.run(['perl', '-e', code], check=True)
 
+    def test_backup_patch_loads_docker_plugin_once(self):
+        source = ("my @plugins = qw();\nmy @pve_vzdump_classes = qw(PVE::VZDump::LXC);\n"
+                  "sub exec_backup {\n    my $vmlist = PVE::Cluster::get_vmlist();\n}\n"
+                  "sub get_included_guests {\n    my ($job) = @_;\n    my $vmlist = PVE::Cluster::get_vmlist();\n}\n"
+                  "sub group {\n            if (1) {\n            } else {\n"
+                  "                die \"pbs backup not implemented for plugin type 'x'\";\n            }\n}\n")
+        patched = patcher.transform(source, 'vzdump')
+        block = re.search(r'# BEGIN BETTERDOCKER\nrequire PVE::BetterDocker::Backup;\n.*?hook_storage\(\);\n(.*?# END BETTERDOCKER\n)', patched, re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp, 'PVE', 'VZDump', 'Docker.pm')
+            module.parent.mkdir(parents=True)
+            module.write_text('package PVE::VZDump::Docker;\nuse strict;\nuse warnings;\n'
+                              '$main::loads++;\nsub import {}\nsub new {}\n1;\n')
+            code = (f"use strict; use warnings; BEGIN {{ unshift @INC, '{tmp}'; }}\n"
+                    f"our @plugins; our $loads = 0; my @pve_vzdump_classes = qw();\n{block}"
+                    f"for my $plug (@pve_vzdump_classes) {{ (my $f = \"{tmp}/$plug.pm\") =~ s!::!/!g; require $f; }}\n"
+                    "require PVE::VZDump::Docker;\n"
+                    "die \"loaded $loads times\" unless $loads == 1;\n"
+                    "die 'plugin not registered' unless \"@plugins\" eq 'PVE::VZDump::Docker';\n")
+            subprocess.run(['perl', '-e', code], check=True)
     def test_backup_patch_is_reversible_and_rejects_unknown_upstream(self):
         source = ("my @pve_vzdump_classes = qw(PVE::VZDump::QemuServer PVE::VZDump::LXC);\n"
                   "sub exec_backup {\n    my $vmlist = PVE::Cluster::get_vmlist();\n}\n"
@@ -74,7 +95,8 @@ die 'missing readable collision error' unless $@ =~ /DCT 101 already exists/;
                   "sub group {\n            if (1) {\n            } else {\n"
                   "                die \"pbs backup not implemented for plugin type 'x'\";\n            }\n}\n")
         patched = patcher.transform(source, 'vzdump')
-        self.assertIn("push @pve_vzdump_classes, 'PVE::VZDump::Docker'", patched)
+        self.assertIn("push @plugins, 'PVE::VZDump::Docker'", patched)
+        self.assertNotIn("push @pve_vzdump_classes", patched)
         self.assertEqual(patched.count('Backup::inventory($vmlist)'), 2)
         self.assertIn('host/dct-$vmid', patched)
         self.assertEqual(patcher.transform(patched, 'vzdump'), patched)

@@ -31,7 +31,9 @@ VMID_BLOCK = '''# BEGIN BETTERDOCKER
 VZDUMP_BLOCK = """# BEGIN BETTERDOCKER
 require PVE::BetterDocker::Backup;
 PVE::BetterDocker::Backup::hook_storage();
-push @pve_vzdump_classes, 'PVE::VZDump::Docker';
+require PVE::VZDump::Docker;
+PVE::VZDump::Docker->import();
+push @plugins, 'PVE::VZDump::Docker';
 # END BETTERDOCKER
 """
 VZDUMP_INVENTORY = """# BEGIN BETTERDOCKER
