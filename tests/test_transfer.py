@@ -70,17 +70,33 @@ class TransferTests(unittest.TestCase):
             transfer.clean_local(ID, {'id': ID, 'replication': {'volid': 'zfs:vm-100-disk-1', 'volumes': ['zfs:vm-100-disk-0']}})
         self.assertEqual([call.kwargs['volid'] for call in storage.call_args_list], ['zfs:vm-100-disk-3'])
 
-    def test_cleanup_does_not_stop_units_that_depend_on_the_data_mount(self):
+    def cleanup_with_runtime_requiring_mount(self, required_by):
+        def capture(args, **kwargs):
+            return required_by if args[:2] == ['systemctl', 'show'] else 'fixture.mount'
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(worker, 'container_records', return_value=[]), patch('dctlib.recovery.require_docker'), \
-                patch.object(worker, 'capture', return_value='fixture.mount'), patch.object(worker, 'run') as run, \
+                patch.object(worker, 'capture', side_effect=capture), patch.object(worker, 'run') as run, \
                 patch.object(worker, 'remove_network'), patch.object(transfer.history, 'remove'), \
                 patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0'}), \
-                patch('dctlib.storage.os.path.ismount', return_value=True), patch.object(worker, 'pve_storage'):
-            transfer.clean_local(ID, {'id': ID})
-        commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual([command for command in commands if command[:2] == ['systemctl', 'stop']], [])
-        self.assertIn(['umount', str(Path(temporary) / 'projects' / ID / 'storage-data')], commands)
+                patch('dctlib.storage.os.path.ismount', return_value=True), patch.object(worker, 'pve_storage') as free:
+            try:
+                transfer.clean_local(ID, {'id': ID})
+                error = None
+            except ValueError as raised:
+                error = raised
+        return error, [call.args[0] for call in run.call_args_list], free, str(Path(temporary) / 'projects' / ID / 'storage-data')
+    def test_cleanup_unmounts_without_stopping_units_once_the_runtime_no_longer_requires_the_mount(self):
+        error, commands, free, point = self.cleanup_with_runtime_requiring_mount('')
+        self.assertIsNone(error)
+        self.assertEqual([c for c in commands if c[:2] == ['systemctl', 'stop']], [])
+        self.assertIn(['umount', point], commands)
+        free.assert_called_once()
+    def test_cleanup_refuses_to_unmount_while_the_runtime_still_requires_the_mount(self):
+        error, commands, free, point = self.cleanup_with_runtime_requiring_mount('user@997.service')
+        self.assertIn('user@997.service', str(error))
+        self.assertNotIn(['umount', point], commands)
+        self.assertEqual([c for c in commands if c[:2] == ['systemctl', 'stop']], [])
+        free.assert_not_called()
     def test_pending_endpoint_cannot_be_silently_discarded_by_migration(self):
         with patch.object(worker, 'operation'), patch.object(worker, 'locked'), \
              patch.object(worker, 'detail', return_value={'id':ID,'node':'source'}), \

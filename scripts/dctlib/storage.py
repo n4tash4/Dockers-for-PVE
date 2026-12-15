@@ -99,14 +99,12 @@ def storage_unit(identifier, settings):
 
 
 def storage_unmount(identifier):
-    from .disks import records, unmount
+    from .disks import records, release_unit, unmount
     for key in records(worker.storage_config(identifier)):
         unmount(identifier, key)
     point = worker.ROOT / identifier / 'storage-data'
     unit = worker.capture(['systemd-escape', '--path', '--suffix=mount', str(point)]).strip()
-    # Stopping the unit would stop whatever Requires it, which includes the node's runtime and lifecycle units.
-    worker.run(['systemctl', 'disable', unit], check=False, capture_output=True)
-    worker.run(['systemctl', 'daemon-reload'], capture_output=True)
+    release_unit(unit)
     if os.path.ismount(point):
         worker.run(['umount', str(point)])
 

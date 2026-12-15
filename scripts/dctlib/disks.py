@@ -67,12 +67,18 @@ def mount(identifier, key, disk, enable=True):
         w.run(['systemctl', 'enable', unit], capture_output=True)
 
 
+def release_unit(unit):
+    from . import projects as w
+    w.run(['systemctl', 'disable', unit], capture_output=True, check=False)
+    w.run(['systemctl', 'daemon-reload'], capture_output=True)
+    required = w.capture(['systemctl', 'show', '--property=RequiredBy', '--value', unit]).split()
+    if required:
+        raise ValueError('Mount unit ' + unit + ' is still required by ' + ' '.join(required) + '; refusing to unmount it')
 def unmount(identifier, key):
     from . import projects as w
     point = source(identifier, key)
     unit = w.capture(['systemd-escape', '--path', '--suffix=mount', str(point)]).strip()
-    w.run(['systemctl', 'disable', unit], capture_output=True, check=False)
-    w.run(['systemctl', 'daemon-reload'], capture_output=True)
+    release_unit(unit)
     if os.path.ismount(point):
         w.run(['umount', str(point)])
 
