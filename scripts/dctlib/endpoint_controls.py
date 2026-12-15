@@ -47,10 +47,13 @@ def render(infos, bindings=None):
                 family = 'ip6' if parsed.version == 6 else 'ip'
                 match = family + ' daddr ' + str(parsed)
                 if parsed.version == 6:
+                    lines.append(match + ' icmpv6 type packet-too-big ct state related accept')
                     lines.append(match + ' icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept')
                     if endpoint.get('ipv6mode') == 'dhcp': lines.append(match + ' udp sport 547 udp dport 546 accept')
-                elif endpoint.get('ipv4mode') == 'dhcp':
-                    lines.append(match + ' udp sport 67 udp dport 68 accept')
+                else:
+                    lines.append(match + ' icmp type destination-unreachable icmp code frag-needed ct state related accept')
+                    if endpoint.get('ipv4mode') == 'dhcp':
+                        lines.append(match + ' udp sport 67 udp dport 68 accept')
                 for binding in (bindings or {}).get(info['id'], []):
                     bound = binding[4] if len(binding) == 5 else info.get('address')
                     if bound == str(parsed):

@@ -262,6 +262,13 @@ class NetworkIsolation(unittest.TestCase):
         self.assertIn('tcp dport 8443 tcp flags & syn == 0 ct direction original ct state established ct label 127 accept', rules)
         self.assertIn('socket wildcard 0 ct label set ct label | 127 accept', rules)
 
+    def test_path_mtu_errors_reach_endpoint_sockets(self):
+        guest = info(); guest['cidr6'] = 'fd00::20/64'
+        rules = controls.render([guest], bindings={ID: [('tcp', 8080, '10.240.1.2', 80)]})
+        guard = rules.split('chain host_endpoint_guard', 1)[1]
+        for family, address, error in (('ip', '198.18.0.20', 'icmp type destination-unreachable icmp code frag-needed'), ('ip6', 'fd00::20', 'icmpv6 type packet-too-big')):
+            accept = family + ' daddr ' + address + ' ' + error + ' ct state related accept'
+            self.assertLess(guard.index(accept), guard.index(family + ' daddr ' + address + ' drop'))
     def test_new_address_remains_closed_until_its_policy_is_ready(self):
         endpoint=info()
         with patch.object(w.node_runtime,'load',return_value=SimpleNamespace(rootless=True)),patch.object(w,'capture',return_value='[]'),patch.object(n,'apply_quarantine') as apply:
