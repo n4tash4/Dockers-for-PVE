@@ -63,7 +63,7 @@ class TransferTests(unittest.TestCase):
     def test_cleanup_keeps_disks_that_are_native_replication_targets(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(worker, 'container_records', return_value=[]), patch('dctlib.recovery.require_docker'), \
-                patch.object(worker, 'capture', return_value=''), patch.object(worker, 'run'), \
+                patch.object(worker, 'capture', return_value='fixture.mount'), patch.object(worker, 'run'), \
                 patch.object(worker, 'remove_network'), patch.object(transfer.history, 'remove'), \
                 patch.object(worker, 'storage_config', return_value={'volid': 'zfs:vm-100-disk-0', 'unused': ['zfs:vm-100-disk-3']}), \
                 patch.object(worker, 'storage_unmount'), patch.object(worker, 'pve_storage') as storage:
