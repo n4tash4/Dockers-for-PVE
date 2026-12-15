@@ -4,6 +4,7 @@ Unchanged blobs are never rewritten, so a ZFS incremental send carries only new 
 """
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -64,9 +65,25 @@ def receive(stream, directory):
 
 
 def store(images, directory):
-    """Stream `docker image save` into the store without staging a full archive."""
+    """Stream `docker image save` into the store and return the archive digest.
+    The save rebuilds every layer even for unchanged images, so an identical image set skips it.
+    """
     from . import projects as w
+    from .secure_io import atomic_text, read_json
     directory = Path(directory)
+    identities = w.capture(['docker', 'image', 'inspect', '--format', '{{.Id}}', *images]).split()
+    recorded = directory / 'images.key'
+    wanted = sorted(map(list, zip(images, identities)))
+    previous = read_json(recorded) if recorded.is_file() else {}
+    if previous.get('images') == wanted:
+        return previous['digest']
+    recorded.unlink(missing_ok=True)
+    receive_saved(images, directory)
+    value = digest(directory)
+    atomic_text(recorded, json.dumps({'images': wanted, 'digest': value}))
+    return value
+def receive_saved(images, directory):
+    from . import projects as w
     read_fd, write_fd = os.pipe()
     failure = []
     def consume():

@@ -4,6 +4,7 @@
 - Fix additional tagged interfaces (net1 and later) that were created but unreachable. Add the VLAN to the VLAN-aware bridge's own VID list, so host egress on the VLAN is not dropped, and release it again when the last interface using it is removed.
 - Set `arp_ignore=1` on the VLAN device so that only the endpoint's macvlan answers ARP for its address.
 - Add a main-table route for each interface's subnet, so container traffic reaches hosts on the attached VLAN instead of leaving through the host default route.
+- Speed up the prepare step of DCT replication jobs. A sync no longer commits container writable layers or exports unchanged images, and it skips repeated cluster metadata writes. HA recovery and migration recreate containers from their deployed images, so files written to a container's root filesystem outside its data disks are not replicated.
 
 ## 0.20.2 (prerelease)
 

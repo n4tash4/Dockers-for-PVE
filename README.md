@@ -59,7 +59,7 @@ PVE still manages networking, storage, and permissions as root in both modes. Ro
 >
 > Resource limits apply per service replica. Aggregate budgets cover configured allocations, while data-disk quotas do not cover all images, logs, writable layers, or snapshots. Snapshot and backup consistency depends on the application; keep independent backups.
 >
-> Migration requires downtime. Migration, replication, and HA require compatible runtime modes and storage. HA recovery also needs quorum and a complete replica on an eligible node.
+> Migration requires downtime. Migration, replication, and HA require compatible runtime modes and storage. HA recovery also needs quorum and a complete replica on an eligible node. Replication carries the data disks and deployed images. It does not carry files written to a container's root filesystem outside its data disks.
 
 ## Installation
 

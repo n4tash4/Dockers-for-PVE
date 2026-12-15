@@ -52,7 +52,7 @@ class ReplicationTests(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
-                patch.object(replica, 'thaw'), patch.object(space, 'export_size', return_value={'image_bytes': 0}), \
+                patch.object(replica, 'thaw'), patch.object(space, 'image_bytes', return_value=0), patch.object(worker, 'snapshot_containers'), \
                 patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1', 'size_mib': 256}), \
                 patch.object(state, 'capture_state', side_effect=ValueError('external mount')), \
                 patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
@@ -69,7 +69,7 @@ class ReplicationTests(unittest.TestCase):
             return subprocess.CompletedProcess([], 0)
         with tempfile.TemporaryDirectory() as temporary, patch.object(worker, 'ROOT', Path(temporary) / 'projects'), \
                 patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
-                patch.object(replica, 'thaw') as thaw, patch.object(space, 'export_size', return_value={'image_bytes': 0}), \
+                patch.object(replica, 'thaw') as thaw, patch.object(space, 'image_bytes', return_value=0), patch.object(worker, 'snapshot_containers'), \
                 patch.object(replica, 'ensure', return_value={'volid': 'zfs:vm-100-disk-1', 'size_mib': 256}), \
                 patch.object(state, 'capture_state') as capture, \
                 patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
@@ -99,6 +99,54 @@ class ReplicationTests(unittest.TestCase):
             self.assertEqual(result['volumes'], ['zfs:vm-100-disk-0', 'zfs:vm-100-disk-2'])
             self.assertEqual(result['targets'], {})
 
+    def test_unchanged_volume_skips_storage_and_cluster_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'
+            metadata = Path(temporary) / 'metadata'
+            metadata.mkdir(); (root / ID).mkdir(parents=True)
+            volume = {'volid': 'zfs:vm-100-disk-1', 'size_mib': 256, 'node': 'pve', 'vmid': 100,
+                      'initialized': True, 'volumes': ['zfs:vm-100-disk-0'], 'targets': {}}
+            (root / ID / 'replication.json').write_text(json.dumps(volume))
+            with patch.object(worker, 'ROOT', root), patch.object(worker, 'METADATA', metadata), \
+                    patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                    patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
+                    patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100, 'replication': volume}), \
+                    patch.object(worker, 'storage_config', return_value={'type': 'zfspool', 'storage': 'zfs', 'volid': 'zfs:vm-100-disk-0'}), \
+                    patch.object(worker, 'pve_storage') as storage:
+                self.assertEqual(replica.ensure(ID, 'pve', 1), volume)
+            storage.assert_not_called()
+            self.assertEqual(list(metadata.iterdir()), [])
+    def test_replicated_capture_tags_deployed_images_without_commit_or_pause(self):
+        image = 'sha256:' + 'c' * 64
+        containers = [{'Id': str(n) * 64, 'Image': image, 'State': {'Status': 'running'}, 'HostConfig': {},
+                       'Config': {'Labels': {'com.docker.compose.service': 'app'}}} for n in (1, 2)]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'projects'
+            (root / ID).mkdir(parents=True)
+            state.write(root / ID / 'compose.runtime.json', {'services': {'app': {'deploy': {'replicas': 2}}}})
+            folder = Path(temporary) / 'state'
+            with patch.object(worker, 'ROOT', root), \
+                    patch.object(state, 'operation', side_effect=lambda *a: contextlib.nullcontext()), \
+                    patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
+                    patch('dctlib.service_recreate.recover'), \
+                    patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100, 'name': 'app'}), \
+                    patch.object(worker, 'recover_network_transaction'), patch.object(worker, 'recover_storage_transaction'), \
+                    patch.object(worker, 'recover_snapshot_transaction'), patch.object(worker, 'recover_guest_hook'), \
+                    patch.object(worker, 'snapshot_containers', return_value=containers), \
+                    patch.object(state, 'owned_mounts', return_value=[]), patch.object(state, 'replicated_mounts', return_value=[]), \
+                    patch.object(worker, 'storage_config', return_value={}), \
+                    patch('dctlib.capacity.preserve_quota'), patch('dctlib.retention.preservation') as preservation, \
+                    patch('dctlib.image_store.store', return_value='d' * 64) as store, \
+                    patch.object(state, 'cleanup_capture'), patch.object(worker, 'snapshot_digest', return_value={}), \
+                    patch.object(worker, 'run') as run:
+                manifest = state.capture_state(ID, 'pve', folder, lock_fd=1, image_store=Path(temporary) / 'images')
+            tag = 'betterdocker-export/' + ID + ':' + 'c' * 32
+            self.assertEqual([call.args[0] for call in run.call_args_list], [['docker', 'image', 'tag', image, tag]] * 2)
+            self.assertEqual(store.call_args.args[0], [tag])
+            preservation.assert_not_called()
+            self.assertEqual(manifest['mounts'], [])
+            self.assertEqual({(c['SnapshotImage'], c['SnapshotTag']) for c in state.read(folder / 'containers.json')}, {(image, tag)})
+            self.assertEqual(state.read(folder / 'checksums.json'), {'images.tar': 'd' * 64})
     def test_lvm_additional_disk_blocks_replication(self):
         disk = {'type': 'zfspool', 'storage': 'zfs', 'volid': 'zfs:vm-100-disk-0',
                 'additional': {'mp1': {'type': 'lvmthin', 'volid': 'lvm:vm-100-disk-2'}}}
@@ -158,7 +206,7 @@ class ReplicationTests(unittest.TestCase):
                     patch.object(worker, 'locked', side_effect=contextlib.nullcontext), \
                     patch.object(worker, 'detail', return_value={'id': ID, 'vmid': 100}), \
                     patch.object(replica, 'ensure', return_value=dict(recorded)), patch.object(replica, 'thaw'), \
-                    patch.object(space, 'export_size', return_value={'image_bytes': 1048576}), \
+                    patch.object(space, 'image_bytes', return_value=1048576), patch.object(worker, 'snapshot_containers'), \
                     patch.object(state, 'capture_state'), patch.object(os, 'sync'), \
                     patch.object(replica, 'mount_volume', side_effect=lambda volid, point: point.mkdir()), \
                     patch.object(worker, 'pve_storage', side_effect=storage) as pve, \

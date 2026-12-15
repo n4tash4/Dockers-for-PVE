@@ -218,15 +218,21 @@ def measured_mounts(mounts):
     return sum(number(int(w.capture(['du', '-sx', '-B1', entry['source']]).split()[0])) for entry in mounts)
 
 
+def image_bytes(identifier, rows):
+    from . import projects as w
+    from .images import saved_images
+    image = sum(number(row.get('SizeRootFs')) for row in rows)
+    extra = sorted(set(saved_images(w.ROOT / identifier)) - {row.get('Image') for row in rows})
+    if extra:
+        image += sum(number(row['Size']) for row in json.loads(w.capture(['docker', 'image', 'inspect', *extra])))
+    return image
+
+
 def export_size(identifier, history=False):
     from . import projects as w
     import guest_state
     rows = w.snapshot_containers(identifier, allow_running=True)
-    image = sum(number(row.get('SizeRootFs')) for row in rows)
-    from .images import saved_images
-    extra = sorted(set(saved_images(w.ROOT / identifier)) - {row.get('Image') for row in rows})
-    if extra:
-        image += sum(number(row['Size']) for row in json.loads(w.capture(['docker', 'image', 'inspect', *extra])))
+    image = image_bytes(identifier, rows)
     data = measured_mounts(guest_state.owned_mounts(identifier, rows))
     size = image + data + 1024 * 1024
     if history:

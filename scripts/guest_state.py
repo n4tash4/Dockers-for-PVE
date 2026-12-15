@@ -230,8 +230,9 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
         worker.recover_guest_hook(info)
         if folder.exists() or folder.resolve().is_relative_to((worker.ROOT / identifier).resolve()):
             raise ValueError('Export directory must be new and separate from the DCT')
-        from dctlib import space
-        space.claim(space.source_targets(identifier, folder), identifier)
+        if not image_store:
+            from dctlib import space
+            space.claim(space.source_targets(identifier, folder), identifier)
         folder.mkdir(parents=True, mode=0o700)
         containers = worker.snapshot_containers(identifier, allow_running=True, quiesced=paused)
         runtime = read(worker.ROOT / identifier / 'compose.runtime.json')
@@ -242,18 +243,20 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
             raise ValueError('Deploy all DCT instances before creating a backup or clone')
         mounts = owned_mounts(identifier, containers)
         if image_store:
+            # Replication sends the data disks natively and recreates containers from their deployed images.
             mounts = replicated_mounts(identifier, mounts)
         if backup_mode:
             from dctlib.disks import records, source
             excluded = {source(identifier, key) for key, disk in records(worker.storage_config(identifier)).items() if not disk.get('backup', True)}
             mounts = [mount for mount in mounts if not any(Path(mount['source']).is_relative_to(point) for point in excluded)]
-        from dctlib.capacity import require_space
-        required = sum(max(0, row.get('SizeRootFs', 0)) for row in containers)
-        required += sum(int(worker.capture(['du', '-sx', '-B1', mount['source']]).split()[0]) for mount in mounts)
         from dctlib.retention import check_transfer, preservation
-        check_transfer([folder], required)
-        preservation(identifier, containers)
-        require_space(folder, required)
+        if not image_store:
+            from dctlib.capacity import require_space
+            required = sum(max(0, row.get('SizeRootFs', 0)) for row in containers)
+            required += sum(int(worker.capture(['du', '-sx', '-B1', mount['source']]).split()[0]) for mount in mounts)
+            check_transfer([folder], required)
+            preservation(identifier, containers)
+            require_space(folder, required)
         network_names = sorted({n for c in containers for n in c.get('NetworkSettings', {}).get('Networks', {})})
         networks = json.loads(worker.capture(['docker', 'network', 'inspect', *network_names])) if network_names else []
         if any((n.get('Labels') or {}).get('com.docker.compose.project') != 'bd-' + identifier or n['Driver'] != 'bridge' for n in networks):
@@ -268,11 +271,12 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                 service_name = container['Config']['Labels']['com.docker.compose.service']
                 container['HostConfig']['StorageOpt'] = copy.deepcopy(runtime['services'][service_name].get('storage_opt') or {})
                 preserve_quota(container, {'Labels': container['Config'].setdefault('Labels', {}), 'HostConfig': container['HostConfig']})
-                if container['State']['Status'] == 'running' and not paused:
+                if container['State']['Status'] == 'running' and not paused and not image_store:
                     state['paused'].append(container['Id'])
                     write(path, state)
                     worker.run(['docker', 'pause', container['Id']], capture_output=True)
-            os.sync()
+            if not image_store:
+                os.sync()
             config = folder / 'configuration'
             config.mkdir(mode=0o700)
             for filename in CONFIG_FILES:
@@ -297,11 +301,16 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                 worker.node_runtime.copy_data(mount['source'], folder / mount['copy'], runner=worker.run, rate_kib=rate_kib)
                 worker.node_runtime.remap_tree(folder / mount['copy'], worker.node_runtime.load(), worker.node_runtime.Runtime())
             for container in containers:
-                tag = 'betterdocker-export/' + identifier + ':' + uuid.uuid4().hex
+                # A replicated tag is stable per image, so an unchanged image set needs no new export.
+                tag = 'betterdocker-export/' + identifier + ':' + (container['Image'][7:39] if image_store else uuid.uuid4().hex)
                 state['tags'].append(tag)
                 write(path, state)
-                worker.run(['docker', 'commit', '--pause=false', container['Id'], tag], timeout=86400, capture_output=True)
-                container['SnapshotImage'] = worker.capture(['docker', 'image', 'inspect', '--format', '{{.Id}}', tag]).strip()
+                if image_store:
+                    worker.run(['docker', 'image', 'tag', container['Image'], tag], capture_output=True)
+                    container['SnapshotImage'] = container['Image']
+                else:
+                    worker.run(['docker', 'commit', '--pause=false', container['Id'], tag], timeout=86400, capture_output=True)
+                    container['SnapshotImage'] = worker.capture(['docker', 'image', 'inspect', '--format', '{{.Id}}', tag]).strip()
                 container['SnapshotTag'] = tag
             if not paused:
                 for cid in state['paused']:
@@ -309,14 +318,14 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                 state['paused'] = []
             write(path, state)
             from dctlib.images import saved_images
-            images = [*state['tags'], *saved_images(worker.ROOT / identifier)]
+            images = list(dict.fromkeys([*state['tags'], *saved_images(worker.ROOT / identifier)]))
             if image_store:
                 from dctlib import image_store as store
-                store.store(images, image_store)
+                images_digest = store.store(images, image_store)
             else:
                 worker.run(['docker', 'image', 'save', '-o', str(folder / 'images.tar'), *images], timeout=86400)
                 os.chmod(folder / 'images.tar', 0o600)
-            preservation(identifier)
+                preservation(identifier)
             write(folder / 'containers.json', containers)
             if worker.node_runtime.load().rootless:
                 for network in networks:
@@ -327,7 +336,7 @@ def capture_state(identifier, node, folder, lock_fd=None, paused=False, keep_jou
                   'vmid': int(info['vmid']), 'name': info['name'], 'created': int(time.time()), 'mounts': mounts})
             checksums = worker.snapshot_digest(folder)
             if image_store:
-                checksums['images.tar'] = store.digest(image_store)
+                checksums['images.tar'] = images_digest
             write(folder / 'checksums.json', checksums)
         finally:
             if keep_journal:

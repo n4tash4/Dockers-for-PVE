@@ -30,15 +30,13 @@ def ensure(identifier, node, lock_fd=None):
         managed = [disk, *records(disk).values()] if disk.get('volid') else []
         if not managed or any(item.get('type') != 'zfspool' for item in managed):
             raise ValueError('DCT replication requires managed ZFS data disks')
-        if volume:
-            inspected = worker.pve_storage(identifier, 'inspect', volid=volume['volid'])
-        else:
-            inspected = worker.pve_storage(identifier, 'allocate', storage=disk['storage'], size_mib=256)
-            volume = dict(inspected, node=node, vmid=info['vmid'], initialized=False)
+        if not volume:
+            volume = dict(worker.pve_storage(identifier, 'allocate', storage=disk['storage'], size_mib=256),
+                          node=node, vmid=info['vmid'], initialized=False)
             state.write(directory / 'replication.json', volume)
             (directory / 'allocated-volume.json').unlink()
         if not volume.get('initialized'):
-            worker.run(['mkfs.ext4', '-q', '-m', '0', inspected['path']])
+            worker.run(['mkfs.ext4', '-q', '-m', '0', worker.pve_storage(identifier, 'inspect', volid=volume['volid'])['path']])
         volume.pop('path', None)
         volumes = [item['volid'] for item in managed]
         if volume.get('volumes') != volumes:
@@ -46,8 +44,10 @@ def ensure(identifier, node, lock_fd=None):
             volume['targets'] = {}
         volume.update(node=node, vmid=info['vmid'], initialized=True, volumes=volumes)
         state.write(directory / 'replication.json', volume)
-        info['replication'] = volume
-        worker.write_json(worker.METADATA / (identifier + '.json'), info)
+        # Each cluster metadata write rereads every guest ID reservation.
+        if info.get('replication') != volume:
+            info['replication'] = volume
+            worker.write_json(worker.METADATA / (identifier + '.json'), info)
         return volume
 
 
@@ -114,7 +114,7 @@ def prepare(identifier, node, lock_fd=None):
         thaw(identifier, node, lock_fd)
         volume = ensure(identifier, node, lock_fd)
         from dctlib import space
-        images = space.export_size(identifier)['image_bytes']
+        images = space.image_bytes(identifier, worker.snapshot_containers(identifier, allow_running=True))
         # New blobs are written before unreferenced ones are pruned, and ext4 metadata takes about 7%.
         size = max(256, (2 * images + max(64 * 1048576, images // 4) + 1048575) // 1048576)
         if size > volume['size_mib']:
