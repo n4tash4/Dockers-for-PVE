@@ -52,6 +52,7 @@ sub power_task {
     require PVE::API2::BetterDocker;
     my $rpc = PVE::RPCEnvironment::get();
     local $rpc->{type} = 'ha';
+    local $ENV{BETTERDOCKER_OPERATION_WAIT} = 300;
     my $upid = PVE::API2::BetterDocker->map_method_by_name('action')->{code}->({
         id => $info->{id}, node => $info->{node}, action => $action, timeout => $timeout // 60,
     });
@@ -88,6 +89,7 @@ sub migrate {
     require PVE::API2::BetterDocker;
     my $rpc = PVE::RPCEnvironment::get();
     local $rpc->{type} = 'ha';
+    local $ENV{BETTERDOCKER_OPERATION_WAIT} = 300;
     my $upid = PVE::API2::BetterDocker->map_method_by_name('migrate')->{code}->({
         id => $info->{id}, node => $info->{node}, target => $target,
     });

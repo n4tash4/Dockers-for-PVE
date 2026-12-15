@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 
 from dctlib import projects as worker
+from dctlib.operation_capacity import WAIT_ENV
 import guest_state as state
 import replica
 import transfer
@@ -165,6 +166,7 @@ def main():
     parser.add_argument('action', choices=('enroll', 'release', 'check_recovery', 'check_target', 'power', 'running', 'recover_guest'))
     parser.add_argument('values', nargs='+')
     args = parser.parse_args()
+    os.environ[WAIT_ENV] = '300'
     globals()[args.action](*args.values)
 
 

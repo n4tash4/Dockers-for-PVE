@@ -6,6 +6,7 @@ from functools import wraps
 import os
 from pathlib import Path
 import stat
+import time
 import uuid
 
 from .secure_io import anchored, read_json, trusted
@@ -14,6 +15,7 @@ POLICY = Path('/etc/betterdocker/operation-policy.json')
 ROOT = Path('/run/betterdocker/operation-slots')
 MAXIMUM = 64
 ENV = 'BETTERDOCKER_OPERATION_SLOT_FD'
+WAIT_ENV = 'BETTERDOCKER_OPERATION_WAIT'
 _current = contextvars.ContextVar('betterdocker_operation_slot', default=None)
 
 
@@ -79,6 +81,42 @@ def inherited(directory):
     raise ValueError('Invalid inherited operation reservation')
 
 
+def admit(directory):
+    deadline = time.monotonic() + int(os.environ.get(WAIT_ENV) or 0)
+    while True:
+        try:
+            return claim(directory)
+        except BlockingIOError as error:
+            if time.monotonic() >= deadline:
+                raise ValueError(str(error)) from None
+            time.sleep(0.2)
+def claim(directory):
+    ceiling = maximum()
+    gate = open_lock(directory, 'allocation.lock')
+    available = []
+    try:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        occupied = 0
+        # Scan all slots so reducing the policy also counts older work.
+        for index in range(MAXIMUM):
+            candidate = open_lock(directory, str(index) + '.lock')
+            try:
+                fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                occupied += 1
+                os.close(candidate)
+            else:
+                available.append(candidate)
+        if occupied >= ceiling:
+            raise BlockingIOError('DCT operation limit reached on this node; retry after another task finishes')
+        fd = available.pop(0)
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, uuid.uuid4().hex.encode(), 0)
+        return fd
+    finally:
+        for unused in available:
+            os.close(unused)
+        os.close(gate)
 @contextlib.contextmanager
 def reserve():
     if descriptor() is not None:
@@ -89,32 +127,7 @@ def reserve():
         fd = inherited(directory)
         owned = fd is None
         if owned:
-            ceiling = maximum()
-            gate = open_lock(directory, 'allocation.lock')
-            available = []
-            fd = None
-            try:
-                fcntl.flock(gate, fcntl.LOCK_EX)
-                occupied = 0
-                # Scan all slots so reducing the policy also counts older work.
-                for index in range(MAXIMUM):
-                    candidate = open_lock(directory, str(index) + '.lock')
-                    try:
-                        fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        occupied += 1
-                        os.close(candidate)
-                    else:
-                        available.append(candidate)
-                if occupied >= ceiling:
-                    raise ValueError('DCT operation limit reached on this node; retry after another task finishes')
-                fd = available.pop(0)
-                os.ftruncate(fd, 0)
-                os.pwrite(fd, uuid.uuid4().hex.encode(), 0)
-            finally:
-                for unused in available:
-                    os.close(unused)
-                os.close(gate)
+            fd = admit(directory)
         token = _current.set((os.getpid(), fd))
         try:
             yield

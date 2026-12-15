@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +72,22 @@ class OperationCapacity(unittest.TestCase):
         with c.reserve(): self.assertIsNotNone(c.descriptor())
         self.finish(second)
 
+    def test_ha_waits_for_a_slot_instead_of_refusing(self):
+        self.policy(1)
+        holder = self.child()
+        self.assertEqual(holder.stdout.readline().strip(), 'admitted')
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            with c.reserve(): pass
+        threading.Timer(0.5, lambda: (holder.stdin.write('\n'), holder.stdin.flush())).start()
+        os.environ[c.WAIT_ENV] = '10'
+        with c.reserve(): self.assertIsNotNone(c.descriptor())
+        self.finish(holder)
+        os.environ[c.WAIT_ENV] = '1'
+        blocker = self.child()
+        self.assertEqual(blocker.stdout.readline().strip(), 'admitted')
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            with c.reserve(): pass
+        self.finish(blocker)
     def test_nested_calls_and_inherited_helpers_share_one_slot(self):
         self.policy(1)
         with c.reserve():
