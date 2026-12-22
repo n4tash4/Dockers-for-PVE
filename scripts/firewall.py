@@ -84,11 +84,9 @@ def published_ports(info):
         for container in json.loads(command(['docker', 'inspect', *ids])):
             service = container['Config']['Labels']['com.docker.compose.service']
             addresses = [n['IPAddress'] for name, n in container.get('NetworkSettings', {}).get('Networks', {}).items() if name in owned_names and n.get('IPAddress')]
-            if not addresses:
-                if config['services'][service].get('ports'):
-                    raise ValueError('Published rootless service requires an owned IPv4 Docker network')
+            if not addresses and not config['services'][service].get('ports'):
                 continue
-            target = host.valid_address(addresses[0])
+            target = host.valid_address(addresses[0]) if addresses else None
             for port in config['services'][service].get('ports', []):
                 if port.get('host_ip') not in endpoint_addresses:
                     raise ValueError('Published port is not bound to the DCT endpoint')
@@ -104,6 +102,8 @@ def published_ports(info):
                 published, targets = expand(port['published']), expand(port['target'])
                 if len(published) != len(targets):
                     raise ValueError('Rootless port ranges must have equal lengths')
+                if target is None:
+                    continue
                 result.extend((protocol, public, target, internal, port['host_ip']) if 'interfaces' in info else (protocol, public, target, internal) for public, internal in zip(published, targets))
         if len(result) > 4096:
             raise ValueError('Too many published rootless endpoints')

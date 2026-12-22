@@ -228,6 +228,22 @@ class NetworkIsolation(unittest.TestCase):
         self.assertIn('ip daddr 198.18.0.20 drop', rules)
         self.assertIn('tcp dport 8080 socket wildcard 0 ct label set ct label | 127 accept', rules)
 
+    def rootless_published(self, networks, host_ip='198.18.0.20'):
+        ports = [{'host_ip': host_ip, 'published': 8080, 'target': 80}]
+        containers = [{'Config': {'Labels': {'com.docker.compose.service': 'app'}}, 'NetworkSettings': {'Networks': networks}}]
+        def command(args, **kwargs):
+            if args[:2] == ['docker', 'ps']: return 'c1\n'
+            if args[:3] == ['docker', 'network', 'ls']: return 'n1\n'
+            if args[:3] == ['docker', 'network', 'inspect']: return json.dumps([{'Name': 'bd-net'}])
+            return json.dumps(containers)
+        with patch.object(f, 'command', side_effect=command), patch.object(f.runtime, 'load', return_value=SimpleNamespace(rootless=True)), patch.object(f, 'read_json', return_value={'services': {'app': {'ports': ports}}}), patch.object(endpoints, 'resolved', return_value={'default': {'address': '198.18.0.20'}}), patch('host.valid_address', side_effect=lambda value: value):
+            return f.published_ports(info())
+    def test_rootless_addressless_container_opens_no_endpoints_and_does_not_fail_apply(self):
+        self.assertEqual(self.rootless_published({'bd-net': {'IPAddress': ''}}), [])
+        self.assertEqual(self.rootless_published({}), [])
+        self.assertEqual(self.rootless_published({'bd-net': {'IPAddress': '10.240.1.2'}}), [('tcp', 8080, '10.240.1.2', 80)])
+    def test_rootless_addressless_container_still_validates_its_published_ports(self):
+        with self.assertRaises(ValueError):self.rootless_published({}, host_ip='203.0.113.9')
     def test_rootless_private_bridges_are_isolated_across_dcts_without_guest_firewall(self):
         guards = {ID: {bridge: {'ips': ['10.240.1.2'], 'macs': [MAC]} for bridge in ('br-first', 'br-second')}, 'b' * 32: {'br-other': {'ips': ['10.240.2.2'], 'macs': [MAC]}}}
         rules = '\n'.join(identity.render(guards))
