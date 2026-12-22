@@ -107,12 +107,21 @@ sub migrate {
     return $class->config($id)->{node} eq $target;
 }
 sub remove_locks { return undef; } # Kernel operation locks disappear with the fenced process.
-sub get_static_stats {
-    my ($class, $haenv, $id) = @_;
-    my $info = $class->config($id);
-    return { maxcpu => $info->{metrics}->{cpus} // 1, maxmem => $info->{metrics}->{maxmem} // 0 };
+sub static_service_stats {
+    my $stats = {};
+    my $ids = PVE::BetterDocker::Backup::inventory({ ids => {} })->{ids};
+    for my $vmid (keys %$ids) {
+        next unless $ids->{$vmid}->{id} =~ /\A([0-9a-f]{32})\z/;
+        my $info = eval { decode_json(PVE::Cluster::get_config("betterdocker/$1.json")) } or next;
+        my $running = ($info->{metrics}->{mem} // 0) > 0;
+        $stats->{"docker:$vmid"} = {
+            id => $vmid, node => $info->{node}, type => 'docker',
+            state => $running ? 'started' : 'stopped', running => $running ? 1 : 0,
+            usage => { maxcpu => $info->{metrics}->{cpus} // 1, maxmem => int($info->{metrics}->{mem} // 0) },
+        };
+    }
+    return $stats;
 }
-
 sub placement_allowed {
     my ($rules, $usage, $sid, $ss, $node) = @_;
     my $online = { map { $_ => 1 } $usage->list_nodes() };
@@ -172,6 +181,8 @@ sub hook {
         }
         return $parse->($sid);
     };
+    my $static = \&PVE::HA::Env::PVE2::get_static_service_stats;
+    *PVE::HA::Env::PVE2::get_static_service_stats = sub { return { %{ $static->(@_) }, %{ static_service_stats() } } };
     my $steal = \&PVE::HA::Env::PVE2::steal_service;
     *PVE::HA::Env::PVE2::steal_service = sub {
         my ($env, $sid, $source, $target) = @_;
